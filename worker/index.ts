@@ -1,0 +1,175 @@
+import { businessDate, employeeSchema, identifier, offerActionSchema, offerDraftSchema, offerReviewStates, type Employee, type Offer } from '../shared/domain';
+import { serverPdf, type Env } from './environment';
+import { database, WriteConflict } from './database';
+import { officialPdf, readUpload } from './archive';
+import { loadIssuanceSignature } from './documentBrand';
+import { applyOfferAction, audit, offerBytes, offersCollection } from './offers';
+import { authenticate } from './staff';
+import { canReadModule, documentModules, type ModuleKey, type ModuleRecord } from '../shared/modules';
+
+import { body, HttpError, json, noCache } from './http';
+import { moduleApi } from './modules';
+import { reviseDocument } from './documentVersions';
+import { UnsupportedDocumentText } from '../documents/typefaces';
+import { payrollRun } from './payrollRuns';
+import { employeeCollection, employeeProfile, employmentEntry } from './employees';
+import { health, system } from './system';
+
+async function api(request: Request, env: Env) {
+  const url = new URL(request.url);
+  const staff = await authenticate(request, env);
+  if (!staff) throw new HttpError(401, 'An active staff account is required.');
+  const systemRoute = url.pathname.match(/^\/api\/system\/(usage|backup|verify|repair)$/);
+  if (systemRoute) return system(request, env, staff, systemRoute[1] ?? '');
+  if (url.pathname === '/api/session' && request.method === 'GET') return json({ ...staff, pdfMode: serverPdf(env) ? 'server' : 'browser' });
+  if (url.pathname === '/api/brand/signature' && request.method === 'GET') {
+    if (staff.role !== 'admin') throw new HttpError(403, 'Only administrators can issue official documents.');
+    const png = await loadIssuanceSignature(env, false);
+    if (!png) throw new HttpError(503, 'The company signature is unavailable.');
+    return new Response(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer, { headers: { ...noCache, 'Content-Type': 'image/png' } });
+  }
+
+  if (url.pathname === '/api/oversight' && request.method === 'GET') {
+    const queues: { module: ModuleKey; title: string; states: string[] }[] = [
+      { module: 'attendance', title: 'Attendance corrections', states: ['correction'] },
+      { module: 'payslips', title: 'Payslips awaiting action', states: ['review', 'approved', 'issuing'] },
+      { module: 'reports', title: 'Field reports awaiting review', states: ['submitted'] },
+      { module: 'performance', title: 'Performance reviews pending', states: ['submitted'] },
+      { module: 'agreements', title: 'Agreements awaiting action', states: ['review', 'approved', 'issuing'] },
+      { module: 'experience', title: 'Experience letters awaiting action', states: ['review', 'approved', 'issuing'] },
+    ];
+    const db = database(env);
+    const visible = staff.role === 'field' ? [] : queues.filter(queue => canReadModule(queue.module, staff.role));
+    return json(await Promise.all(visible.map(async queue => ({
+      module: queue.module, title: queue.title, states: queue.states, count: await db.countByState('portal_' + queue.module, queue.states),
+    }))));
+  }
+
+  if (url.pathname === '/api/recent-documents' && request.method === 'GET') {
+    if (staff.role === 'field') return json([]);
+    const db = database(env);
+    const collections = [
+      ...(['admin', 'hr'].includes(staff.role) ? [offersCollection] : []),
+      ...documentModules.filter(key => canReadModule(key, staff.role)).map(key => 'portal_' + key),
+    ];
+    const batches = [await db.recentIssued<Offer | ModuleRecord>(collections, 20)];
+    return json(batches.flat().filter(record => !record.voidedAt && !record.supersededAt)
+      .sort((a, b) => (b.issuedAt ?? '').localeCompare(a.issuedAt ?? '')).slice(0, 8)
+      .map(record => ({ id: record.id, module: 'module' in record ? record.module : 'offers',
+        title: record.employee?.name ?? 'Employee document', issuedAt: record.issuedAt })));
+  }
+  const payroll = url.pathname.match(/^\/api\/payroll-runs\/([^/]+)$/);
+  if (payroll) return payrollRun(request, env, staff, payroll[1]);
+  if (url.pathname.startsWith('/api/modules/')) return moduleApi(request, env, staff);
+
+  // Employee and offer registers are limited to HR and administrators.
+  if (!['admin', 'hr'].includes(staff.role)) throw new HttpError(403, 'You do not have access to this register.');
+  const db = database(env);
+  const profile = url.pathname.match(/^\/api\/employees\/([^/]+)$/);
+  if (profile) return employeeProfile(request, env, staff, profile[1]);
+
+  if (url.pathname === '/api/employees') {
+    if (request.method === 'GET') return json(await db.list<Employee>(employeeCollection, url.searchParams.get('cursor')));
+    if (request.method === 'POST') {
+      const fields = employeeSchema.parse(await body(request));
+      const id = fields.code.toUpperCase();
+      const { projectId: _projectId, ...profileFields } = fields;
+      const employee = { ...profileFields, code: id, id, revision: crypto.randomUUID() };
+      try {
+        await db.commit([{ collection: employeeCollection, id, data: employee }, employmentEntry(staff, employee), audit(staff, 'add-employee', id)]);
+      } catch (error) {
+        if (error instanceof WriteConflict) throw new HttpError(409, `Employee code ${id} is already in use. Choose a different code.`);
+        throw error;
+      }
+      return json(employee, 201);
+    }
+  }
+  const employeeDocuments = url.pathname.match(/^\/api\/employees\/([^/]+)\/documents$/);
+  if (employeeDocuments && request.method === 'GET') {
+    const id = identifier.parse(employeeDocuments[1]);
+    if (!await db.get<Employee>(employeeCollection, id)) throw new HttpError(404, 'Employee was not found.');
+    const archive = await db.issuedDocuments(id);
+    return json({ ...archive, documents: archive.documents.filter(record => staff.role === 'admin' || record.module !== 'payslips') });
+  }
+  if (url.pathname === '/api/offers') {
+    if (request.method === 'GET') {
+      if (url.searchParams.get('queue') === 'review') {
+        const items = await db.query<Offer>(offersCollection, 'workflowState', offerReviewStates);
+        return json({ items: items.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)), next: null });
+      }
+      return json(await db.list<Offer>(offersCollection, url.searchParams.get('cursor')));
+    }
+    if (request.method === 'POST') {
+      const draft = offerDraftSchema.parse(await body(request));
+      const employee = await db.get<Employee>(employeeCollection, draft.employeeId);
+      if (!employee) throw new HttpError(404, 'Employee was not found.');
+      if (employee.data.status !== 'Active') throw new HttpError(409, 'This employee is not active.');
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const offer: Offer = {
+        id, employee: employee.data, letterDate: draft.letterDate, state: 'draft',
+        template: 'offer-v2', createdBy: staff.uid, createdAt: now, updatedAt: now,
+      };
+      await db.commit([{ collection: offersCollection, id, data: offer }, audit(staff, 'draft-offer', id)]);
+      return json(offer, 201);
+    }
+  }
+  const route = url.pathname.match(/^\/api\/offers\/([^/]+)\/(action|pdf|revision|record|file)$/);
+  if (route) {
+    const id = identifier.parse(route[1]);
+    const operation = route[2];
+    if (operation === 'revision' && request.method === 'POST') {
+      return reviseDocument<Offer>(request, env, staff, offersCollection, id, async (source, draft) => {
+        const employee = await db.get<Employee>(employeeCollection, source.employee.id);
+        if (!employee) throw new HttpError(404, 'Employee was not found.');
+        return { ...draft, employee: employee.data, letterDate: businessDate(), template: 'offer-v2' };
+      });
+    }
+    if (operation === 'action' && request.method === 'POST') {
+      const { action } = offerActionSchema.parse(await body(request));
+      return json(await applyOfferAction(env, request, staff, id, action));
+    }
+    if (operation === 'file' && request.method === 'POST') {
+      return json(await applyOfferAction(env, request, staff, id, 'issue', await readUpload(request)));
+    }
+    if ((operation === 'record' || operation === 'pdf') && request.method === 'GET') {
+      const result = await db.get<Offer>(offersCollection, id);
+      if (!result) throw new HttpError(404, 'Offer letter was not found.');
+      const offer = result.data;
+      if (operation === 'record') return json(offer);
+      const headers = {
+        ...noCache, 'Content-Type': 'application/pdf',
+        'Content-Disposition': `inline; filename="AH-Offer-${offer.employee.code}-${id.slice(0, 8)}.pdf"`,
+      };
+      if (offer.state !== 'issued' && !serverPdf(env)) throw new HttpError(409, 'Drafts are previewed in your browser.');
+      if (offer.state !== 'issued') return new Response(await offerBytes(env, request, offer, true), { headers });
+      return new Response(await officialPdf(env, offer.objectKey, offer.checksum), { headers });
+    }
+  }
+  return json({ error: 'API route was not found.' }, 404);
+}
+
+import { ZodError } from 'zod';
+
+export default {
+  async fetch(request: Request, env: Env) {
+    if (!new URL(request.url).pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (new URL(request.url).pathname === '/api/health' && request.method === 'GET') return health(env);
+    try {
+      return await api(request, env);
+    } catch (error) {
+      if (error instanceof UnsupportedDocumentText) return json({ error: error.message }, 422);
+      if (error instanceof HttpError) return json({ error: error.message }, error.status);
+      if (error instanceof WriteConflict) return json({ error: 'This record changed. Refresh it and retry.' }, 409);
+      if (error instanceof ZodError) {
+        // Say what is wrong when the rule has its own wording ("Describe the additional deductions."), otherwise name the fields.
+        const own = error.issues.filter(issue => issue.code === 'custom').map(issue => issue.message);
+        const named = [...new Set(error.issues.filter(issue => issue.code !== 'custom').map(issue => String(issue.path[0] ?? '')).filter(Boolean))];
+        const detail = own.length ? own.join(' ') : named.length ? `Check: ${named.join(', ')}.` : 'Check the information entered.';
+        return json({ error: detail, fields: error.flatten().fieldErrors }, 400);
+      }
+      console.error('Portal API request failed', error instanceof Error ? error.name : 'Unknown error');
+      return json({ error: 'The portal service is temporarily unavailable.' }, 503);
+    }
+  },
+} satisfies ExportedHandler<Env>;

@@ -1,0 +1,349 @@
+import { z } from 'zod';
+import { businessDate, identifier, offerActionSchema, type Employee, type ProjectAssignment, type Staff } from '../shared/domain';
+import { calculatePay, canCreateModule, canReadModule, isDocumentModule, isModule, milestoneSchema, moduleSchemas, type ModuleInput, type ModuleKey, type ModuleRecord } from '../shared/modules';
+import { officialPdf, readUpload } from './archive';
+import { provisionFieldIdentity } from './credentials';
+import { serverPdf, type Env } from './environment';
+import { database, type Database } from './database';
+import { body, HttpError, json, noCache } from './http';
+import { applyDocumentAction, modulePdf } from './moduleDocuments';
+import { audit } from './offers';
+import { payrollWrite } from './payrollRuns';
+import { reviseDocument } from './documentVersions';
+
+const collection = (key: ModuleKey) => 'portal_' + key;
+const employeeCollection = 'portalEmployees';
+const action = z.object({ action: z.enum(['accept', 'request-correction', 'reject-correction', 'deactivate', 'restore', 'reassign', 'update', 'save-milestone']), projectId: identifier.optional(), fields: z.unknown().optional() });
+
+function ensure(condition: unknown, status: number, message: string): asserts condition {
+  if (!condition) throw new HttpError(status, message);
+}
+
+async function projectById(db: Database, id: string) {
+  const [standard, government] = await Promise.all([
+    db.get<ModuleRecord<'projects'>>(collection('projects'), id),
+    db.get<ModuleRecord<'government'>>(collection('government'), id),
+  ]);
+  return standard?.data ?? government?.data;
+}
+
+function inScope(staff: Staff, projectId: string | undefined, territory?: string) {
+  return staff.role !== 'field' || Boolean(projectId && staff.projectIds.includes(projectId)
+    && (staff.territories === undefined || (territory && staff.territories.includes(territory))));
+}
+
+async function visibleProjects(db: Database, staff: Staff) {
+  const projects = await Promise.all(staff.projectIds.map(id => projectById(db, id)));
+  return projects.filter(project => project && inScope(staff, project.id, project.input.territory)).map(project => project!.id);
+}
+
+async function deterministicId(prefix: string, key: string) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
+  return prefix + Array.from(hash.slice(0, 20), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+
+async function payslipFields(db: Database, input: ModuleInput<'payslips'>, employee: Employee) {
+  const attendanceIds: string[] = [];
+  let details = input;
+    if (details.attendanceSource === 'approved') {
+      const daily = await db.query<ModuleRecord<'attendance'>>(collection('attendance'), 'attendanceOwner', [employee.id]);
+      const approved = daily.filter(item => item.input.date.slice(0, 7) === details.period &&
+        (item.state === 'accepted' || (item.state === 'correction' && item.correction?.previousState === 'accepted')));
+      ensure(approved.length, 409, 'No approved attendance was found for this employee and pay period.');
+      const presentHalfDays = approved.reduce((total, item) => {
+        const status = item.input.attendance;
+        return total + (status === 'Present' || status === 'Late' ? 2 : status === 'Half Day' ? 1 : 0);
+      }, 0);
+      ensure(presentHalfDays <= details.workDays * 2, 409, 'Approved presence exceeds the working days entered.');
+      details = { ...details, presentHalfDays };
+      attendanceIds.push(...approved.map(item => item.id));
+    }
+  return { input: details, attendanceIds, payroll: calculatePay(details, employee) };
+}
+
+function validateAgreement(details: ModuleInput<'agreements'>, project: NonNullable<Awaited<ReturnType<typeof projectById>>>) {
+  ensure((details.position === 'Operation Head (Government Projects)') === (project.module === 'government'),
+    400, 'Use the government agreement role for government projects.');
+  if (details.position === 'Project Manager') ensure(details.baseline > 0, 400, 'Enter the project manager baseline.');
+}
+
+async function createRecord(request: Request, env: Env, staff: Staff, key: ModuleKey) {
+  ensure(canCreateModule(key, staff.role), 403, 'This role cannot create records in this register.');
+  const input = moduleSchemas[key].parse(await body(request));
+  const db = database(env);
+  const now = new Date().toISOString();
+  const isProject = key === 'projects' || key === 'government';
+  const projectId = 'projectId' in input ? input.projectId : undefined;
+  const project = projectId ? await projectById(db, projectId) : undefined;
+  ensure(inScope(staff, projectId, project?.input.territory), 403, 'Project or territory is outside your assigned scope.');
+  ensure(!projectId || project, 404, 'The selected project was not found.');
+  const employee = 'employeeId' in input ? (await db.get<Employee>(employeeCollection, input.employeeId))?.data : undefined;
+  if ('employeeId' in input) ensure(employee, 404, 'The selected employee was not found.');
+  if (employee && project && (key === 'attendance' || key === 'performance')) {
+    ensure(employee.projectId === project.id, 409, 'Assign the employee to the selected project first.');
+  }
+  if (key === 'experience' && employee) {
+    const details = input as ModuleInput<'experience'>;
+    ensure(details.endDate >= employee.joiningDate && details.date >= details.endDate, 400, 'Check the joining, relieving and issue dates.');
+  }
+  if (key === 'agreements' && project) validateAgreement(input as ModuleInput<'agreements'>, project);
+
+  let id: string = crypto.randomUUID();
+  if (key === 'credentials') id = await deterministicId('field-', (input as ModuleInput<'credentials'>).email);
+  if (key === 'attendance') {
+    const details = input as ModuleInput<'attendance'>;
+    id = await deterministicId('attendance-', details.employeeId + '/' + details.date);
+  }
+  if (key === 'performance' || key === 'payslips') {
+    const details = input as ModuleInput<'performance'> | ModuleInput<'payslips'>;
+    id = await deterministicId(key + '-', details.employeeId + '/' + details.period);
+  }
+
+  const record: ModuleRecord = {
+    id, module: key, input, title: 'title' in input ? input.title : employee?.name ?? ('activity' in input ? input.activity : key),
+    createdAt: now, updatedAt: now, createdBy: staff.uid,
+    state: isDocumentModule(key) ? 'draft' : (isProject || key === 'credentials' ? 'active' : 'submitted'),
+    ...(isDocumentModule(key) ? { template: key + '-v2' } : {}),
+    ...(isProject ? { projectId: id } : project ? { projectId: project.id, projectTitle: project.title, territory: project.input.territory } : {}),
+    ...(employee ? { employee } : {}),
+  };
+  // Attendance and performance registers never carry a compensation snapshot.
+  if (key === 'attendance' || key === 'performance') delete record.employee;
+  if (key === 'payslips' && employee) Object.assign(record, await payslipFields(db, input as ModuleInput<'payslips'>, employee));
+
+  if (key === 'credentials') {
+    ensure(!await db.get('portalStaff', id), 409, 'A field account for this email already exists.');
+    const fields = input as ModuleInput<'credentials'>;
+    await provisionFieldIdentity(env, fields, id);
+    const territory = project!.input.territory;
+    const account = { uid: id, displayName: fields.title, role: 'field', projectIds: [fields.projectId], territories: [territory], active: true };
+    record.territory = territory;
+    record.accountUid = id;
+    await db.commit([
+      { collection: 'portalStaff', id, data: account },
+      { collection: collection(key), id, data: record },
+      audit(staff, 'provision-field-account', id),
+    ]);
+    return json(record, 201);
+  }
+  const guard = key === 'payslips' ? await payrollWrite(db, (input as ModuleInput<'payslips'>).period, false) : [];
+  await db.commit([{ collection: collection(key), id, data: record }, ...guard, audit(staff, 'create-' + key, id)]);
+  return json(record, 201);
+}
+
+async function updateRecord(request: Request, env: Env, staff: Staff, key: ModuleKey, id: string) {
+  const db = database(env);
+  if (staff.role === 'field') throw new HttpError(403, 'Field staff cannot change submitted reports.');
+  const existing = await db.get<ModuleRecord>(collection(key), id);
+  ensure(existing, 404, 'Record was not found.');
+  const update = action.parse(await body(request));
+  const now = new Date().toISOString();
+  const record = { ...existing.data, updatedAt: now };
+
+  if (key === 'credentials') {
+    ensure(staff.role === 'admin' && record.accountUid, 403, 'Administrator access required.');
+    const account = await db.get<Staff>('portalStaff', record.accountUid);
+    ensure(account, 404, 'Field account was not found.');
+    let next = account.data;
+    if (update.action === 'deactivate' || update.action === 'restore') {
+      const active = update.action === 'restore';
+      next = { ...next, active };
+      record.state = active ? 'active' : 'inactive';
+    } else if (update.action === 'reassign') {
+      const project = update.projectId && await projectById(db, update.projectId);
+      ensure(project, 404, 'The selected project was not found.');
+      next = { ...next, projectIds: [project.id], territories: [project.input.territory] };
+      record.territory = project.input.territory;
+      record.projectId = project.id;
+      record.projectTitle = project.title;
+      record.input = { ...(record.input as ModuleInput<'credentials'>), projectId: project.id };
+    } else throw new HttpError(400, 'Unknown field-account action.');
+    await db.commit([
+      { collection: 'portalStaff', id: record.accountUid, updateTime: account.updateTime, data: next },
+      { collection: collection(key), id, updateTime: existing.updateTime, data: record },
+      audit(staff, update.action + '-field-account', id),
+    ]);
+    return json(record);
+  }
+  if (key === 'government' && update.action === 'save-milestone') {
+    ensure(staff.role === 'admin', 403, 'Only administrators can manage milestones.');
+    const fields = milestoneSchema.extend({ id: identifier.optional() }).parse(update.fields);
+    const milestones = record.milestones ?? [];
+    if (fields.id) ensure(milestones.some(item => item.id === fields.id), 404, 'Milestone was not found.');
+    else ensure(milestones.length < 50, 409, 'This project already has 50 milestones.');
+    const milestone = { ...fields, id: fields.id ?? crypto.randomUUID() };
+    record.milestones = fields.id ? milestones.map(item => item.id === fields.id ? milestone : item) : [...milestones, milestone];
+  } else if (key === 'projects' || key === 'government') {
+    ensure(staff.role === 'admin' && update.action === 'update', 403, 'Only administrators can update projects.');
+    const fields = moduleSchemas[key].parse(update.fields);
+    record.title = fields.title;
+    record.input = fields;
+  } else if (key === 'attendance' && update.action === 'request-correction') {
+    ensure(staff.role === 'hr' || staff.role === 'admin', 403, 'HR or administrator access required.');
+    ensure(record.state === 'submitted' || record.state === 'accepted', 409, 'A correction is already awaiting review.');
+    const fields = moduleSchemas.attendance.parse(update.fields);
+    const original = record.input as ModuleInput<'attendance'>;
+    ensure(fields.employeeId === original.employeeId && fields.date === original.date && fields.projectId === original.projectId,
+      400, 'A correction cannot change the employee, project or date.');
+    ensure(fields.notes, 400, 'Enter a reason for the correction.');
+    record.correction = { input: fields, requestedBy: staff.uid, requestedAt: now, previousState: record.state };
+    record.state = 'correction';
+  } else {
+    ensure(staff.role === 'admin', 403, 'Administrator access required.');
+    ensure(['attendance', 'performance', 'reports'].includes(key), 400, 'Review is unavailable for this record.');
+    if (update.action === 'reject-correction') {
+      ensure(record.state === 'correction' && record.correction, 409, 'There is no pending correction.');
+      record.state = record.correction.previousState;
+      delete record.correction;
+    } else {
+      ensure(update.action === 'accept' && ['submitted', 'correction'].includes(record.state), 409, 'There is no review pending.');
+      if (record.correction) {
+        record.input = record.correction.input;
+        delete record.correction;
+      }
+      record.state = 'accepted';
+    }
+    record.reviewedBy = staff.uid;
+    record.reviewedAt = now;
+  }
+  await db.commit([
+    { collection: collection(key), id, updateTime: existing.updateTime, data: record },
+    audit(staff, key + ':' + update.action, id),
+  ]);
+  return json(record);
+}
+
+export async function moduleApi(request: Request, env: Env, staff: Staff) {
+  const url = new URL(request.url);
+  const [key, id, operation, extra] = url.pathname.split('/').slice(3);
+  ensure(key && isModule(key) && extra === undefined, 404, 'Module was not found.');
+  ensure(canReadModule(key, staff.role), 403, 'This register is restricted.');
+  const db = database(env);
+  if (!id) {
+    if (request.method === 'POST') return createRecord(request, env, staff, key);
+    if (request.method === 'GET') {
+      const rawStates = url.searchParams.get('states');
+      const states = rawStates ? z.array(z.enum(['draft', 'review', 'approved', 'issuing', 'issued', 'active', 'inactive', 'submitted', 'accepted', 'correction']))
+        .max(10).parse([...new Set(rawStates.split(','))]) : [];
+      const filters = z.object({ project: identifier.nullable(), from: z.iso.date().nullable(), to: z.iso.date().nullable() })
+        .parse({ project: url.searchParams.get('project'), from: url.searchParams.get('from'), to: url.searchParams.get('to') });
+      if (filters.from && filters.to) ensure(filters.from <= filters.to, 400, 'The start date must precede the end date.');
+      const scoped = staff.role === 'field';
+      if (!scoped && !states.length && !filters.project && !filters.from && !filters.to) {
+        return json(await db.list<ModuleRecord>(collection(key), url.searchParams.get('cursor')));
+      }
+      const items = scoped ? await db.query<ModuleRecord>(collection(key), 'projectScope', await visibleProjects(db, staff))
+        : await db.find<ModuleRecord>(collection(key), { states, project: filters.project, from: filters.from, to: filters.to });
+      return json({ next: null, items: items.filter(record => {
+        const date = 'date' in record.input ? record.input.date : undefined;
+        return (!scoped || !record.territory || inScope(staff, record.projectId, record.territory))
+          && (!states.length || states.includes(record.state)) && (!filters.project || record.projectId === filters.project)
+          && (!filters.from || (date && date >= filters.from)) && (!filters.to || (date && date <= filters.to));
+      }) });
+    }
+  }
+  if (id === 'options' && request.method === 'GET') {
+    const needEmployees = ['attendance', 'performance', 'agreements', 'payslips', 'experience'].includes(key) ||
+      (staff.role === 'admin' && (key === 'projects' || key === 'government'));
+    const scope = staff.role === 'field' ? await visibleProjects(db, staff) : null;
+    const [projects, government, employees] = await Promise.all([
+      scope ? db.query<ModuleRecord<'projects'>>(collection('projects'), 'projectScope', scope) : db.all<ModuleRecord<'projects'>>(collection('projects')),
+      scope ? db.query<ModuleRecord<'government'>>(collection('government'), 'projectScope', scope) : db.all<ModuleRecord<'government'>>(collection('government')),
+      needEmployees ? db.employeeChoices(employeeCollection) : [],
+    ]);
+    return json({
+      projects: [...projects, ...government].map(project => ({ id: project.id, label: project.title, module: project.module, territory: project.input.territory })),
+      employees,
+    });
+  }
+  if (id && operation === 'assignments' && request.method === 'GET' && (key === 'projects' || key === 'government')) {
+    ensure(staff.role === 'admin' || staff.role === 'hr', 403, 'HR or administrator access required.');
+    identifier.parse(id);
+    const [into, from] = await Promise.all([
+      db.query<ProjectAssignment>('portalAssignments', 'projectScope', [id]),
+      db.query<ProjectAssignment>('portalAssignments', 'previousProject', [id]),
+    ]);
+    return json([...new Map([...into, ...from].map(item => [item.id, item])).values()].sort((a, b) => b.assignedAt.localeCompare(a.assignedAt)));
+  }
+  if (id && operation === 'assign' && request.method === 'POST' && (key === 'projects' || key === 'government')) {
+    ensure(staff.role === 'admin', 403, 'Only administrators can assign employees.');
+    const { employeeId } = z.object({ employeeId: identifier }).parse(await body(request));
+    const project = await db.get<ModuleRecord>(collection(key), identifier.parse(id));
+    const employee = await db.get<Employee>(employeeCollection, employeeId);
+    ensure(project && employee, 404, 'Project or employee was not found.');
+    if (employee.data.projectId === id) return json({ saved: true });
+    const now = new Date().toISOString();
+    const updated = { ...employee.data, projectId: id, project: project.data.title, revision: crypto.randomUUID() };
+    const entryId = crypto.randomUUID();
+    await db.commit([
+      { collection: employeeCollection, id: employeeId, updateTime: employee.updateTime, data: updated },
+      { collection: 'portalAssignments', id: entryId, data: { id: entryId, employeeId, employeeName: employee.data.name, projectId: id, projectTitle: project.data.title, previousProjectId: employee.data.projectId ?? null, assignedAt: now, assignedBy: staff.uid } },
+      audit(staff, 'assign-employee', employeeId),
+    ]);
+    return json({ saved: true });
+  }
+  if (id && isDocumentModule(key) && operation === 'revision' && request.method === 'POST') {
+    return reviseDocument<ModuleRecord>(request, env, staff, collection(key), identifier.parse(id), (source, draft) => ({
+      ...draft, module: key, title: source.title, employee: source.employee, input: { ...source.input,
+        ...('date' in source.input ? { date: businessDate() } : {}) }, template: key + '-v2',
+      ...(source.projectId ? { projectId: source.projectId, projectTitle: source.projectTitle } : {}),
+      ...(source.payroll ? { payroll: source.payroll, attendanceIds: source.attendanceIds ?? [] } : {}),
+    }));
+  }
+  if (id && isDocumentModule(key) && operation === 'edit' && request.method === 'POST') {
+    ensure(canCreateModule(key, staff.role), 403, 'This role cannot edit these drafts.');
+    const recordId = identifier.parse(id);
+    const stored = await db.get<ModuleRecord>(collection(key), recordId);
+    ensure(stored, 404, 'Document was not found.');
+    ensure(stored.data.state === 'draft', 409, 'Only draft documents can be edited.');
+    const command = z.object({ updatedAt: z.iso.datetime(), fields: z.unknown() }).parse(await body(request));
+    ensure(command.updatedAt === stored.data.updatedAt, 409, 'This draft changed. Reload it before saving.');
+    const input = moduleSchemas[key].parse(command.fields);
+    ensure(input.employeeId === stored.data.employee?.id, 400, 'The employee cannot change on this draft.');
+    const data: ModuleRecord = { ...stored.data, input, updatedAt: new Date().toISOString() };
+    const guard = [];
+    if (key === 'agreements') {
+      const agreement = moduleSchemas.agreements.parse(input);
+      const project = await projectById(db, agreement.projectId);
+      ensure(project, 404, 'The selected project was not found.');
+      validateAgreement(agreement, project);
+      Object.assign(data, { projectId: project.id, projectTitle: project.title, territory: project.input.territory });
+    } else if (key === 'payslips') {
+      const payslip = moduleSchemas.payslips.parse(input);
+      ensure(payslip.period === (stored.data.input as ModuleInput<'payslips'>).period, 400, 'The payroll period cannot change on this draft.');
+      Object.assign(data, await payslipFields(db, payslip, stored.data.employee!));
+      guard.push(...await payrollWrite(db, payslip.period, Boolean(data.replacesId)));
+    } else {
+      const experience = moduleSchemas.experience.parse(input);
+      ensure(experience.endDate >= stored.data.employee!.joiningDate && experience.date >= experience.endDate, 400, 'Check the joining, relieving and issue dates.');
+    }
+    await db.commit([{ collection: collection(key), id: recordId, updateTime: stored.updateTime, data }, ...guard, audit(staff, 'edit-draft', recordId)]);
+    return json(data);
+  }
+  if (id && isDocumentModule(key) && (operation === 'pdf' || operation === 'record') && request.method === 'GET') {
+    const stored = await db.get<ModuleRecord>(collection(key), identifier.parse(id));
+    ensure(stored, 404, 'Document was not found.');
+    const record = stored.data;
+    if (operation === 'record') return json(record);
+    if (record.state !== 'issued' && !serverPdf(env)) throw new HttpError(409, 'Drafts are previewed in your browser.');
+    const pdf = record.state === 'issued'
+      ? await officialPdf(env, record.objectKey, record.checksum)
+      : await modulePdf(env, request, record, true);
+    return new Response(pdf, { headers: { ...noCache, 'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="AH-${key}-${id}.pdf"` } });
+  }
+  if (id && isDocumentModule(key) && operation === 'file' && request.method === 'POST') {
+    identifier.parse(id);
+    return json(await applyDocumentAction(env, request, staff, collection(key), id, 'issue', await readUpload(request)));
+  }
+  if (id && operation === 'action' && request.method === 'POST') {
+    identifier.parse(id);
+    if (isDocumentModule(key)) {
+      const parsed = offerActionSchema.parse(await body(request));
+      return json(await applyDocumentAction(env, request, staff, collection(key), id, parsed.action));
+    }
+    return updateRecord(request, env, staff, key, id);
+  }
+  return json({ error: 'Module action was not found.' }, 404);
+}

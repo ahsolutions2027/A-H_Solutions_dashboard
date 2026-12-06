@@ -1,0 +1,77 @@
+import { loadDocumentFonts, loadDocumentLogo, loadIssuanceSignature } from './documentBrand';
+import { renderOperationsPdf } from '../documents/operationsPdf';
+import { nextOfferState, type OfferAction, type OfferState, type Staff } from '../shared/domain';
+import { type ModuleInput, type ModuleRecord } from '../shared/modules';
+import { checkUploadedPdf, mirrorPdf, preservePdf, type UploadedPdf } from './archive';
+import { isLocalDemo, serverPdf, type Env } from './environment';
+import { database, WriteConflict } from './database';
+import { HttpError } from './http';
+import { audit } from './offers';
+import { supersedePrevious } from './documentVersions';
+import { payrollWrite, requirePayrollLock } from './payrollRuns';
+
+export async function modulePdf(env: Env, request: Request, record: ModuleRecord, draft: boolean) {
+  const [logo, signature, fonts] = await Promise.all([
+    loadDocumentLogo(env, request.url),
+    loadIssuanceSignature(env, draft),
+    loadDocumentFonts(env, request.url, record.template),
+  ]);
+  return renderOperationsPdf(record, logo, draft, signature, fonts);
+}
+
+export async function applyDocumentAction(env: Env, request: Request, staff: Staff, collection: string, id: string, action: OfferAction, uploaded?: UploadedPdf) {
+  const db = database(env);
+  let stored = await db.get<ModuleRecord>(collection, id);
+  if (!stored) throw new HttpError(404, 'Document record was not found.');
+  const role = stored.data.module === 'payslips' && staff.role === 'payroll' ? 'hr' : staff.role;
+  const next = nextOfferState(stored.data.state as OfferState, action, role);
+  if (!next) throw new HttpError(409, 'That action is unavailable for this role or document state.');
+  if (stored.data.state === 'issued') return stored.data;
+  const now = new Date().toISOString();
+  const period = stored.data.module === 'payslips' ? (stored.data.input as ModuleInput<'payslips'>).period : undefined;
+  const save = async (record: ModuleRecord, updateTime: string, event: string) => db.commit([
+    { collection, id, updateTime, data: record }, audit(staff, event, id),
+    ...(period && action !== 'issue' ? await payrollWrite(db, period, Boolean(record.replacesId)) : []),
+    ...(record.state === 'issued' ? await supersedePrevious(db, collection, { ...record, state: 'issued' }) : []),
+  ]);
+
+  if (action !== 'issue') {
+    const update = {
+      ...stored.data, state: next, updatedAt: now,
+      ...(action === 'approve' ? { reviewedBy: staff.uid, reviewedAt: now } : {}),
+    };
+    await save(update, stored.updateTime, stored.data.module + ':' + next);
+    return update;
+  }
+  if (!isLocalDemo(env) && env.DOCUMENT_TEMPLATES_APPROVED !== 'true') {
+    throw new HttpError(403, 'Official issuance is disabled until these templates are approved for production.');
+  }
+  if (period) await requirePayrollLock(db, period);
+  if (stored.data.state === 'approved') {
+    try {
+      await save({ ...stored.data, state: 'issuing', issuedAt: now, issuedBy: staff.uid, updatedAt: now },
+        stored.updateTime, stored.data.module + ':reserve-issuance');
+    } catch (error) { if (!(error instanceof WriteConflict)) throw error; }
+    stored = await db.get<ModuleRecord>(collection, id);
+    if (!stored) throw new HttpError(404, 'Document record was not found.');
+  }
+  if (stored.data.state === 'issued') return stored.data;
+  if (stored.data.state !== 'issuing' || !stored.data.template) throw new WriteConflict();
+  const record = stored.data;
+  // Without the paid plan the browser builds the official copy and uploads it; the issue is reserved and waits for that upload.
+  if (!serverPdf(env) && !uploaded) return record;
+  if (uploaded) await checkUploadedPdf(uploaded, id, record.template ?? '');
+  const objectKey = `${record.module}/${id}.pdf`;
+  const checksum = await preservePdf(env, objectKey, stored.data.template, async () => uploaded ? uploaded.bytes : modulePdf(env, request, record, false));
+  await mirrorPdf(env, objectKey);
+  const issued = { ...record, state: 'issued' as const, objectKey, checksum, updatedAt: now };
+  try {
+    await save(issued, stored.updateTime, record.module + ':issued');
+  } catch (error) {
+    if (!(error instanceof WriteConflict)) throw error;
+    const latest = await db.get<ModuleRecord>(collection, id);
+    if (latest?.data.state === 'issued' && latest.data.checksum === checksum) return latest.data;
+    throw error;
+  }
+  return issued;
+}

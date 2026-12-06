@@ -1,0 +1,36 @@
+# A&H dashboard: runbook
+
+## What is stored where
+| What | Where | Protection |
+|---|---|---|
+| All records (people, offers, payslips, projects, attendance, audit) | Cloudflare D1 `ah-dashboard` | Point-in-time restore (Time Travel: 7 days free, 30 days paid) plus the downloadable backup below |
+| Issued PDFs | R2 bucket `ah-dashboard-documents` | A second copy of every PDF in `ah-dashboard-backups`; each file has a SHA-256 checksum recorded when it was issued |
+| Company signature image | R2, `private/signatures/…` | Keep your own copy of the original PNG |
+| Sign-in accounts and passwords | Firebase Authentication (project `ahsolutions-dashboard`) | Google manages password storage. Staff roles live in D1, not in Firebase |
+
+Nothing is public: the browser can only call the Worker, which checks the signed-in person's role on every request.
+
+## Routine
+- **Monthly (put it in a calendar):** Overview → System → **Download full backup**. Store the file somewhere private and separate from Cloudflare (it contains personal and payroll data). Then **Check issued PDFs**; if it lists problems, press **Repair from backup copies**.
+- **After every month-end payroll lock:** download a backup.
+- **Uptime:** point a free monitor at `/api/health` (it returns 200 when the database and storage are reachable, 503 otherwise).
+- **Staff leaving:** Field credentials → deactivate (field users), or set the staff record inactive. Access ends on their next request.
+
+## If something goes wrong
+- **Someone changed or deleted records by mistake (within 7 days):** `wrangler d1 time-travel info ah-dashboard` shows the current bookmark; `wrangler d1 time-travel restore ah-dashboard --timestamp <ISO time before the mistake>` rolls the whole database back (it also undoes legitimate changes made since, so export first with `npm run db:export -- before-restore.sql`).
+- **The database is lost or damaged:** create it again (`wrangler d1 create ah-dashboard`, put the new id in `wrangler.jsonc`), run `npm run db:migrate`, then `npm run db:restore -- <backup file> --remote`. Restoring twice is harmless; records with the same id are replaced.
+- **A PDF is missing or corrupt:** System → Check issued PDFs → Repair from backup copies. If both copies are gone, restore the file from your own copy and upload it to the same key.
+- **People see "The service was busy":** they were hit by a short Cloudflare hiccup or the free plan's per-request time limit. Reading pages retry on their own; for a failed save, check whether it saved (open the record) before trying again.
+- **Daily limits reached (free plan):** Workers allow 100,000 requests a day and D1 100,000 rows written / 5 million rows read a day; after that requests fail until midnight UTC. Large imports should be spread across days. The $5/month Workers plan lifts all of this.
+- **You cannot sign in:** use "Set or reset your password". If no administrator can sign in, run `node scripts/seed-staff.mjs email "Name" admin` with the service-account key to restore access.
+
+## Account security (do these once)
+1. Turn on two-step verification for the Google account that owns Firebase and for the Cloudflare account. Either account being taken over would expose everything.
+2. Keep **at least two administrators** so one lost account never locks the company out.
+3. The Firebase service-account key is a master credential. Store it in a password manager and delete stray copies (for example from Downloads or Documents). It is already stored as a Worker secret.
+4. Share backup files only with people who may see payroll data.
+
+## Limits to know about (free plans)
+- Workers: 100,000 requests/day, 10 ms processing per request (typical use here is 1 to 5 ms; cold starts occasionally take more).
+- D1: 500 MB per database, 5 GB per account, 5 million rows read and 100,000 rows written per day. Each saved record writes a few rows because of its indexes.
+- R2: 10 GB storage and 1 million writes a month free (about 30,000 PDFs at 340 KB each), then $0.015 per GB-month.

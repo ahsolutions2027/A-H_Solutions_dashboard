@@ -1,0 +1,181 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import type { ModuleKey, ModuleRecord } from '../shared/modules';
+
+const emulator = 'http://127.0.0.1:9191/identitytoolkit.googleapis.com/v1';
+const authUrl = (action: string) => emulator + '/accounts:' + action + '?key=local-emulator';
+const project = 'demo-ah-portal';
+const samplePassword = 'LocalPreview26!';
+
+async function login(request: APIRequestContext, email: string) {
+  const response = await request.post(authUrl('signInWithPassword'), { data: { email, password: samplePassword, returnSecureToken: true } });
+  expect(response.ok()).toBe(true);
+  const { idToken } = await response.json();
+  return { Authorization: 'Bearer ' + idToken };
+}
+
+test('nine registers save records, enforce project scope and retrieve issued PDFs', async ({ request, page }) => {
+  const admin = await login(request, 'admin@example.test');
+  const hr = await login(request, 'hr@example.test');
+  const field = await login(request, 'field@example.test');
+  const suffix = randomUUID().slice(0, 8);
+  const period = String(2070 + parseInt(suffix.slice(0, 5), 16) % 7000) + '-11';
+  const projectFields = { title: 'Merchant pilot ' + suffix, client: 'Sample client', territory: 'Srinagar', manager: 'Sample manager', startsOn: '2026-11-01', endsOn: '2027-01-31', stage: 'Active', notes: '' };
+  async function add(module: ModuleKey, fields: object, headers = admin): Promise<ModuleRecord> {
+    const response = await request.post('/api/modules/' + module, { data: fields, headers });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  }
+  async function action(module: ModuleKey, record: ModuleRecord, name: string, fields: object = {}, headers = admin): Promise<ModuleRecord> {
+    const response = await request.post(`/api/modules/${module}/${record.id}/action`, { data: { action: name, ...fields }, headers });
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  }
+
+  const standard = await add('projects', projectFields);
+  const gov = await add('government', { ...projectFields, title: 'MSME program ' + suffix });
+  const employeeId = 'TEST-' + suffix.toUpperCase();
+  const employee = await request.post('/api/employees', { headers: admin, data: {
+    code: employeeId, name: 'Sample ' + suffix, title: 'Operations Associate', department: 'Operations',
+    manager: 'Sample manager', location: 'Srinagar', project: 'Unassigned', joiningDate: '2026-11-01',
+    status: 'Active', compensation: { model: 'fixed', base: 2400000, housing: 600000, allowances: 100000 },
+  } });
+  expect(employee.status()).toBe(201);
+  expect((await request.post(`/api/modules/projects/${standard.id}/assign`, { headers: admin, data: { employeeId } })).ok()).toBe(true);
+
+  await page.goto('/#projects');
+  await page.getByLabel('Work email').fill('admin@example.test');
+  await page.getByLabel('Password').fill(samplePassword);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  const profile = await request.get('/api/employees/' + employeeId, { headers: admin });
+  const { employee: current, assignments } = await profile.json();
+  expect(assignments.map((item: { projectId: string }) => item.projectId)).toEqual([standard.id]);
+  const changedProfile = await request.post('/api/employees/' + employeeId, { headers: hr, data: { ...current, title: 'Senior Operations Associate' } });
+  expect(changedProfile.ok(), await changedProfile.text()).toBe(true);
+  expect((await request.post('/api/employees/' + employeeId, { headers: hr, data: current })).status()).toBe(409);
+  expect((await request.get('/api/employees/' + employeeId, { headers: field })).status()).toBe(403);
+  const milestone = await action('government', gov, 'save-milestone', { fields: { title: 'District launch', dueOn: '2026-12-01', status: 'Planned' } });
+  expect(milestone.milestones?.[0].title).toBe('District launch');
+  const updateMilestone = await action('government', gov, 'save-milestone', { fields: { ...milestone.milestones?.[0], status: 'Completed' } });
+  expect(updateMilestone.milestones?.[0].status).toBe('Completed');
+
+  const attendance = await add('attendance', { employeeId, projectId: standard.id, date: period + '-13', attendance: 'Absent', notes: '' }, hr);
+  await action('attendance', attendance, 'request-correction', {
+    fields: { ...attendance.input, attendance: 'Present', notes: 'Supervisor verified arrival.' },
+  }, hr);
+  expect((await action('attendance', attendance, 'accept')).input).toMatchObject({ attendance: 'Present' });
+  const perf = await add('performance', { employeeId, projectId: standard.id, period: '2026-11', target: 20, completed: 17, notes: '' });
+  expect((await action('performance', perf, 'accept')).state).toBe('accepted');
+  const reportFields = { projectId: standard.id, date: '2026-11-13', activity: 'GPay merchant revisits', completed: 17, notes: '' };
+  const report = await add('reports', reportFields);
+  expect((await action('reports', report, 'accept')).state).toBe('accepted');
+  expect((await request.post('/api/modules/reports', { headers: field, data: reportFields })).status()).toBe(403);
+
+  const email = `field-${suffix}@example.test`;
+  const account = await add('credentials', { title: 'Sample field leader', email, position: 'Team Leader', projectId: standard.id });
+  const reset = await request.post(authUrl('sendOobCode'), { data: { email, requestType: 'PASSWORD_RESET' } });
+  expect(reset.ok(), await reset.text()).toBe(true);
+  const codes = await request.get(`http://127.0.0.1:9191/emulator/v1/projects/${project}/oobCodes`);
+  const { oobCodes } = await codes.json() as { oobCodes: { email: string; oobCode: string }[] };
+  const oobCode = oobCodes.find(code => code.email === email)?.oobCode;
+  expect(oobCode).toBeTruthy();
+  const changed = await request.post(authUrl('resetPassword'), { data: { oobCode, newPassword: samplePassword } });
+  expect(changed.ok(), await changed.text()).toBe(true);
+  const assigned = await login(request, email);
+  const scoped = await request.get('/api/modules/projects', { headers: assigned });
+  expect((await scoped.json()).items.map((item: ModuleRecord) => item.id)).toEqual([standard.id]);
+  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(201);
+  expect((await request.post('/api/modules/reports', { headers: assigned, data: { ...reportFields, projectId: gov.id } })).status()).toBe(403);
+  await action('credentials', account, 'deactivate');
+  expect((await request.get('/api/modules/reports', { headers: assigned })).status()).toBe(401);
+  await action('credentials', account, 'restore');
+
+  const agreement = await add('agreements', { employeeId, projectId: gov.id, date: '2026-11-13', position: 'Operation Head (Government Projects)', monthlyBase: 0, profitShare: 0,
+    fallback: 0, baseline: 10000000, multiplier: 2, privateRate: 5000, governmentRate: 15000, recruitmentScope: 'both' });
+  const payslip = await add('payslips', { employeeId, period, workDays: 26, presentHalfDays: 0, achieved: 10000, deductions: 0, notes: '', attendanceSource: 'approved' });
+  expect(payslip.payroll?.net).toBe(119231);
+  expect(payslip.attendanceIds).toEqual([attendance.id]);
+  expect((await request.get('/api/modules/payslips', { headers: hr })).status()).toBe(403);
+  const experience = await add('experience', { employeeId, date: '2026-11-30', endDate: '2026-11-29', notes: 'Sample certificate.' });
+
+  for (const record of [agreement, payslip, experience]) {
+    await action(record.module, record, 'submit');
+    await action(record.module, record, 'approve');
+    if (record.module === 'payslips') {
+      expect((await request.post(`/api/modules/payslips/${record.id}/action`, { headers: admin, data: { action: 'issue' } })).status()).toBe(409);
+      await page.getByRole('link', { name: 'Payslips', exact: true }).click();
+      await page.getByLabel('Pay month').fill(period);
+      await page.getByRole('button', { name: 'Lock payroll period', exact: true }).click();
+      await expect(page.getByText('Locked', { exact: true })).toBeVisible();
+      const lockedRun = await request.get('/api/payroll-runs/' + period, { headers: admin });
+      expect((await lockedRun.json()).state).toBe('locked');
+    }
+    const issued = await action(record.module, record, 'issue');
+    const pdf = await request.get(`/api/modules/${record.module}/${record.id}/pdf`, { headers: admin });
+    expect(pdf.ok()).toBe(true);
+    const bytes = await pdf.body();
+    expect(bytes.toString('ascii', 0, 4)).toBe('%PDF');
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(issued.checksum);
+    expect((await action(record.module, record, 'issue')).checksum).toBe(issued.checksum);
+  }
+  const correct = await request.post(`/api/modules/payslips/${payslip.id}/revision`, { headers: admin, data: { action: 'reissue', reason: 'Correct approved deduction' } });
+  expect(correct.ok(), await correct.text()).toBe(true);
+  const replacement = await correct.json() as ModuleRecord<'payslips'>;
+  expect(replacement).toMatchObject({ version: 2, replacesId: payslip.id, state: 'draft' });
+  const edited = await request.post(`/api/modules/payslips/${replacement.id}/edit`, {
+    headers: admin,
+    data: { updatedAt: replacement.updatedAt, fields: { ...replacement.input, deductions: 2000, notes: 'Corrected deduction' } },
+  });
+  expect(edited.ok(), await edited.text()).toBe(true);
+  expect((await edited.json()).payroll.net).toBe(117231);
+  for (const operation of ['submit', 'approve', 'issue']) await action('payslips', replacement, operation);
+  const prior = await request.get(`/api/modules/payslips/${payslip.id}/record`, { headers: admin });
+  expect((await prior.json()).supersededAt).toBeTruthy();
+  const filtered = await request.get('/api/modules/attendance?' + new URLSearchParams({ project: standard.id, from: period + '-13', to: period + '-13' }), { headers: admin });
+  expect((await filtered.json()).items.map((item: ModuleRecord) => item.id)).toEqual([attendance.id]);
+  const territoryChanged = await action('projects', standard, 'update', { fields: { ...projectFields, territory: 'Jammu' } });
+  expect(territoryChanged.input).toMatchObject({ territory: 'Jammu' });
+  expect((await request.get('/api/modules/projects', { headers: assigned })).ok()).toBe(true);
+  expect((await (await request.get('/api/modules/reports', { headers: assigned })).json()).items).toEqual([]);
+  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(403);
+  await action('credentials', account, 'reassign', { projectId: standard.id });
+  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(201);
+  expect((await (await request.get('/api/modules/reports', { headers: assigned })).json()).items).toHaveLength(1);
+
+  const hrArchive = await request.get(`/api/employees/${employeeId}/documents`, { headers: hr });
+  expect((await hrArchive.json()).documents.map((item: ModuleRecord) => item.module).sort()).toEqual(['agreements','experience']);
+
+  await page.getByRole('link', { name: 'Employees', exact: true }).click();
+  await page.getByRole('button', { name: 'Sample ' + suffix, exact: true }).click();
+  await page.getByRole('button', { name: 'Edit employee', exact: true }).click();
+  await page.getByLabel('Job title').fill('Operations Lead');
+  await page.getByRole('button', { name: 'Save employee', exact: true }).click();
+  await expect(page.getByText(employeeId + ' · Operations Lead · Operations')).toBeVisible();
+  await page.getByText('Employment and compensation history', { exact: true }).click();
+  await expect(page.getByText('Role from Senior Operations Associate to Operations Lead', { exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByRole('link', { name: 'Attendance corrections', exact: true }).click();
+  await expect(page.getByText('Showing records awaiting action', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-record-id="' + attendance.id + '"]')).toHaveCount(0);
+  await page.getByRole('link', { name: 'View all records', exact: true }).click();
+  await page.getByLabel('Filter by project').selectOption(standard.id);
+  await page.getByLabel('From date').fill(period + '-13');
+  await page.getByLabel('To date').fill(period + '-13');
+  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await expect(page.locator('[data-record-id="' + attendance.id + '"]')).toBeVisible();
+
+  const oversight = await request.get('/api/oversight', { headers: admin });
+  expect(oversight.ok(), await oversight.text()).toBe(true);
+
+  for (const [module, heading] of [
+    ['projects', 'Projects'], ['government', 'Government projects'], ['credentials', 'Field credentials'], ['attendance', 'Daily attendance'],
+    ['performance', 'Performance tracking'], ['reports', 'Field reports'], ['agreements', 'Agreements'], ['payslips', 'Payslips'], ['experience', 'Experience letters'],
+  ] as const) {
+    await page.getByRole('link', { name: heading, exact: true }).click();
+    await expect(page.getByRole('heading', { name: heading + ' register', exact: true })).toBeVisible();
+    const headingLink = page.locator(`a[href="#${module}"]`);
+    await expect(headingLink).toHaveAttribute('aria-current', 'page');
+  }
+});

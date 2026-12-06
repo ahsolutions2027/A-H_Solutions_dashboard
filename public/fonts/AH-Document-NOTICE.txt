@@ -1,0 +1,4 @@
+A&H Document Sans is a renamed, unhinted subset of Noto Sans 2.015.
+Subset coverage includes Latin, Greek, Cyrillic, combining marks, punctuation,
+and currency symbols. The upstream font is copyright The Noto Project Authors
+and available under the SIL Open Font License 1.1 in NotoSans-OFL.txt.

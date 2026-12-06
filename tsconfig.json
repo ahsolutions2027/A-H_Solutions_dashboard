@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target":"ES2022", "module":"ESNext", "moduleResolution":"Bundler",
+    "jsx":"react-jsx", "lib":["ES2022","DOM","DOM.Iterable"],
+    "types":["vite/client","node","@cloudflare/workers-types"],
+    "strict":true, "skipLibCheck":true, "noEmit":true
+  },
+  "include":["src","shared","documents","worker","tests","vite.config.ts","playwright.config.ts"]
+}
