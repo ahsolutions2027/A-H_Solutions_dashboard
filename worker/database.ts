@@ -7,7 +7,7 @@ import type { Env } from './environment';
  * Writes are all-or-nothing, and an update only succeeds if nobody changed the record since it was read (the "rev" check).
  */
 type Stored<T> = { data: T; updateTime: string };
-export type Write = { collection: string; id: string; data: object; updateTime?: string };
+export type Write = { collection: string; id: string; data: object; updateTime?: string; remove?: true };
 export class WriteConflict extends Error {}
 
 export type Field = 'archiveOwner' | 'projectScope' | 'workflowState' | 'attendanceOwner' | 'employeeOwner' | 'period' | 'previousProject';
@@ -163,7 +163,14 @@ export function database(env: Env) {
    * a write with one updates only if the record is still at that revision. Either failure raises WriteConflict.
    */
   async function commit(writes: Write[]) {
-    const statements = writes.flatMap(({ collection, id, data, updateTime }) => {
+    const statements = writes.flatMap(({ collection, id, data, updateTime, remove }) => {
+      if (remove) {
+        // A removal only succeeds if nobody changed the record since it was read; otherwise the whole batch is rolled back.
+        return [
+          db.prepare('DELETE FROM records WHERE collection = ? AND id = ? AND rev = ?').bind(collection, id, Number(updateTime)),
+          db.prepare("SELECT CASE WHEN changes() = 0 THEN json('write-conflict') ELSE 1 END"),
+        ];
+      }
       const copy = indexed(collection, data);
       const fields = [JSON.stringify(data), copy.sortAt, copy.workflowState, copy.projectScope, copy.archiveOwner, copy.employeeOwner,
         copy.attendanceOwner, copy.period, copy.previousProject, copy.recordDate];

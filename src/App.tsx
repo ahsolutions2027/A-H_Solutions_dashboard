@@ -6,10 +6,13 @@ import { api, auth, request, type PageResult } from './client';
 import { finishIssue, pdfBlob } from './pdfClient';
 import { EmployeeForm } from './EmployeeForm';
 import { EmployeeHistory } from './EmployeeHistory';
-import { DocumentRevision } from './DocumentRevision';
+import { DocumentRevision, type RevisionAction } from './DocumentRevision';
 import { ModuleDocument, ModuleRegister } from './ModuleRegister';
 import { isModule, type ModuleRecord } from '../shared/modules';
 import { moduleCatalog } from './moduleCatalog';
+import { ComingSoon } from './ComingSoon';
+import { UpdateNotice } from './UpdateNotice';
+import { comingSoon } from '../shared/release';
 import { EmployeeTools } from './EmployeeTools';
 import { EmployeePicker } from './EmployeePicker';
 import { useSearch } from './useSearch';
@@ -105,13 +108,19 @@ export function App() {
     return () => { subscription++; unsubscribe(); };
   }, []);
   if (initializing) return <div className="starting" role="status">Checking sign-in…</div>;
-  return user && staff ? <Workspace key={user.uid} user={user} staff={staff}/> : <Login user={user} message={error}/>;
+  return <>
+    {user && staff ? <Workspace key={user.uid} user={user} staff={staff}/> : <Login user={user} message={error}/>}
+    <UpdateNotice/>
+  </>;
 }
 
 function currentSection() {
   const hash = window.location.hash.slice(1).split('?')[0];
   return allLinks.some(([key]) => key === hash) ? hash : 'overview';
 }
+
+/** True when the address asks for the create form, for example #offers?new=1, even on a fresh page load. */
+const asksForNew = (key: string) => currentSection() === key && new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('new') === '1';
 
 function Workspace({ user, staff }: { user: User; staff: Staff }) {
   const [section, setSection] = useState(currentSection);
@@ -124,14 +133,17 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
   const [archived, setArchived] = useState<ModuleRecord | null>(null);
   const [profile, setProfile] = useState<Employee | null>(null);
   const [editEmployee, setEditEmployee] = useState(false);
-  const [createEmployee, setCreateEmployee] = useState(false);
-  const [createOffer, setCreateOffer] = useState(false);
+  const [createEmployee, setCreateEmployee] = useState(() => asksForNew('employees'));
+  const [createOffer, setCreateOffer] = useState(() => asksForNew('offers'));
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pdf, setPdf] = useState<string | null>(null);
   const canRead = staff.role === 'admin' || staff.role === 'hr';
+  // Sections listed in shared/release.ts show "Coming soon" to everyone. Your own computer opens everything (VITE_SHOW_ALL_SECTIONS=1 in .env.development.local).
+  const held: string[] = import.meta.env.VITE_SHOW_ALL_SECTIONS === '1' ? [] : comingSoon;
+  const isSoon = (key: string) => held.includes(key);
   const employeeSearch = useSearch<Employee>(user, '/employees', section === 'employees' ? query : '');
   const offerSearch = useSearch<Offer>(user, '/offers', section === 'offers' && !new URLSearchParams(sectionQuery).get('queue') ? query : '');
 
@@ -164,9 +176,12 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
     setLoading(true);
     setError('');
     try {
+      // A section that is held back refuses its data; that is expected, so it simply loads as empty.
+      const none = { items: [], next: null };
+      const quiet = <T,>(task: Promise<T>, fallback: T) => task.catch(failure => { if (/coming soon/i.test((failure as Error).message)) return fallback; throw failure; });
       const [employeeResults, offerResults, reviewResults] = await Promise.all([
-        api<PageResult<Employee>>(user, '/employees'), api<PageResult<Offer>>(user, '/offers'),
-        api<PageResult<Offer>>(user, '/offers?queue=review'),
+        quiet(api<PageResult<Employee>>(user, '/employees'), none as PageResult<Employee>), quiet(api<PageResult<Offer>>(user, '/offers'), none as PageResult<Offer>),
+        quiet(api<PageResult<Offer>>(user, '/offers?queue=review'), none as PageResult<Offer>),
       ]);
       setEmployees(employeeResults); setOffers(offerResults); setReview(reviewResults.items);
     } catch (failure) { setError((failure as Error).message); }
@@ -233,7 +248,7 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
       <div className="side-top"><Brand/><button className="icon-button drawer-close" aria-label="Close navigation" onClick={() => setDrawer(false)}><X size={19}/></button></div>
       <nav aria-label="Main sections">{groups.filter(group => group.name !== 'Administration' || staff.role === 'admin').map(group => <div className="nav-group" key={group.name}>
         <p>{group.name}</p>
-        {group.links.map(([key, name, Icon]) => <a href={`#${key}`} key={key} aria-current={key === section ? 'page' : undefined} onClick={() => setDrawer(false)}><Icon size={17}/><span>{name}</span></a>)}
+        {group.links.map(([key, name, Icon]) => <a href={`#${key}`} key={key} aria-current={key === section ? 'page' : undefined} onClick={() => setDrawer(false)}><Icon size={17}/><span>{name}</span>{held.includes(key) && <span className="soon-tag" title="Coming soon">Soon</span>}</a>)}
       </div>)}</nav>
       <div className="side-footer">A&amp;H <span> / </span>Staff portal</div>
     </aside>
@@ -245,17 +260,18 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
       </header>
       <main id="main-content" className="content">
         {section !== 'overview' && <div className="page-head"><div><p className="eyebrow">HR &amp; Operations</p><h1>{title}</h1></div>
-          {canRead && section === 'employees' && <button className="button primary" onClick={() => { setCreateEmployee(true); setProfile(null); }}><Plus size={18}/> Add employee</button>}
-          {canRead && section === 'offers' && <button className="button primary" onClick={() => { setCreateOffer(true); setSelected(null); }}><Plus size={18}/> New offer letter</button>}
+          {canRead && !isSoon('employees') && section === 'employees' && <button className="button primary" onClick={() => { setCreateEmployee(true); setProfile(null); }}><Plus size={18}/> Add employee</button>}
+          {canRead && !isSoon('offers') && section === 'offers' && <button className="button primary" onClick={() => { setCreateOffer(true); setSelected(null); }}><Plus size={18}/> New offer letter</button>}
         </div>}
         {error && <div className="error" role="alert">{error} <button onClick={() => void reload()}>Refresh records</button></div>}
-        {section === 'overview' && <Overview user={user} staff={staff} offersInReview={review} offersLoading={loading && canRead} onNavigate={hash => { window.location.hash = hash; }}
+        {section === 'overview' && <Overview user={user} staff={staff} soon={held} offersInReview={review} offersLoading={loading && canRead} onNavigate={hash => { window.location.hash = hash; }}
           onView={record => void run(async () => {
             if (record.module === 'offers') setSelected(await api<Offer>(user, '/offers/' + record.id + '/record'));
             else setArchived(await api<ModuleRecord>(user, '/modules/' + record.module + '/' + record.id + '/record'));
           })}/>}
         {ready.has(section) && section !== 'overview' && !canRead && <p role="alert" className="error">This register is restricted to HR staff and administrators.</p>}
-        {section === 'employees' && canRead && <>
+        {isSoon(section) && <ComingSoon title={title}/>}
+        {section === 'employees' && canRead && !isSoon('employees') && <>
           {createEmployee && <EmployeeForm onCancel={() => setCreateEmployee(false)} onSave={async fields => {
             const saved = await api<Employee>(user, '/employees', fields);
             setCreateEmployee(false); setProfile(saved); await reload();
@@ -286,7 +302,7 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
             {!employeeSearch && employees.next && <button className="button more" disabled={busy} onClick={() => void loadMore('employees')}>Load more</button>}
           </section>
         </>}
-        {section === 'offers' && canRead && <>
+        {section === 'offers' && canRead && !isSoon('offers') && <>
           {createOffer && <form onSubmit={draft} className="record-form"><h2>Draft an offer letter</h2><div className="form-grid">
             <label>Employee<EmployeePicker user={user} name="employeeId"/></label>
             <label>Letter date<input name="letterDate" type="date" required defaultValue={businessDate()}/></label>
@@ -308,10 +324,11 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
         </>}
         {section === 'templates' && (staff.role === 'admin' ? <TemplateEditor user={user}/> : <p role="alert" className="error">Only administrators can change document wording.</p>)}
         {section === 'audit' && (staff.role === 'admin' ? <AuditLog user={user}/> : <p role="alert" className="error">Only administrators can view the activity log.</p>)}
-        {isModule(section) && <ModuleRegister key={section + sectionQuery} module={section} user={user} staff={staff} queue={new URLSearchParams(sectionQuery).get('states') ?? ''}/>}
+        {isModule(section) && !isSoon(section) && <ModuleRegister key={section + sectionQuery} module={section} user={user} staff={staff} queue={new URLSearchParams(sectionQuery).get('states') ?? ''}/>}
         {archived && <ModuleDocument user={user} staff={staff} record={archived} onClose={() => setArchived(null)}/>}
         {selected && <DocumentViewer key={selected.id + (selected.voidedAt ?? '')} offer={selected} staff={staff} pdf={pdf} busy={busy} error={error} onClose={() => setSelected(null)} onAction={name => void action(selected, name)} onRevision={(name, reason) => void run(async () => {
-          setSelected(await api<Offer>(user, '/offers/' + selected.id + '/revision', { action: name, reason }));
+          const result = await api<Offer | { discarded: true }>(user, '/offers/' + selected.id + '/revision', { action: name, reason });
+          setSelected('discarded' in result ? null : result);
           await reload();
         })}/>}
       </main>
@@ -344,7 +361,7 @@ function IssuedDocuments({ user, employeeId, onOpen, onOpenArchive }: {
 }
 
 function DocumentViewer({ offer, staff, pdf, busy, error, onClose, onAction, onRevision }: {
-  offer: Offer; staff: Staff; pdf: string | null; busy: boolean; error: string; onClose: () => void; onAction: (name: OfferAction) => void; onRevision: (action: 'reissue' | 'void', reason: string) => void;
+  offer: Offer; staff: Staff; pdf: string | null; busy: boolean; error: string; onClose: () => void; onAction: (name: OfferAction) => void; onRevision: (action: RevisionAction, reason: string) => void;
 }) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   useEffect(() => { if (dialog && !dialog.open) dialog.showModal(); }, [dialog]);
@@ -354,7 +371,7 @@ function DocumentViewer({ offer, staff, pdf, busy, error, onClose, onAction, onR
     {error && <p className="error" role="alert">{error}</p>}
     {pdf ? <iframe src={pdf} title={offer.state === 'issued' ? 'Issued PDF' : 'Draft PDF preview'}/> : !error && <p className="empty" role="status">Preparing PDF preview…</p>}
     {(offer.voidReason || offer.revisionReason) && <p className="detail-alert">{offer.voidReason ? 'Void reason' : 'Revision reason'} · {offer.voidReason ?? offer.revisionReason}</p>}
-    {offer.state === 'issued' && staff.role === 'admin' && <DocumentRevision record={offer} busy={busy} onSubmit={onRevision}/>}
+    {(offer.state === 'issued' || offer.state === 'draft' || offer.state === 'review') && staff.role === 'admin' && <DocumentRevision record={offer} busy={busy} onSubmit={onRevision}/>}
     <footer className="viewer-footer">
       {pdf && <a className="button" href={pdf} download={`AH-Offer-${offer.employee.code}-${offer.id.slice(0, 8)}.pdf`}>Download PDF</a>}
       {offer.state !== 'issued' && actions.filter(([name]) => nextOfferState(offer.state, name, staff.role)).map(([name, label]) =>

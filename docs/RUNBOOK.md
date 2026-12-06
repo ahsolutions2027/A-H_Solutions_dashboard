@@ -51,3 +51,24 @@ Documents already issued are never changed. Each new issued PDF records the word
 - **Export CSV** (Employees, and every register) downloads every record, not just the visible page. **Import CSV** on Employees adds many employees at once: download the template, fill it in, import. Existing employees are never overwritten and problem rows are listed and skipped.
 - **Activity log** (administrators) shows who did what and when.
 - The **System** panel reminds you when the last full backup is more than 30 days old.
+
+## Changing what is released ("Coming soon")
+
+Open `shared/release.ts`. The list `comingSoon` holds back sections for everyone who signs in, administrators included, and the server refuses their data too. Your own computer always shows every section (`VITE_SHOW_ALL_SECTIONS=1` in `.env.development.local`).
+
+- Hold a section: put its name in the list, for example `['payslips', 'offers']`.
+- Open it again: delete its name.
+- Then commit, push and deploy (below). Names: employees, projects, government, offers, agreements, payslips, experience, credentials, attendance, performance, reports.
+
+## Deploying a change
+
+Run these in the project folder (Node 22):
+
+    npm run build        # checks the code and builds the screens
+    npm run deploy       # release check, build and publish to Cloudflare
+
+`npm run deploy` is what puts a change on the live site; pushing to GitHub alone does not. If the database layout changed, run `npm run db:migrate` first. To publish automatically on every push to `main`, connect the repository in Cloudflare (Workers and Pages, the Worker, Settings, Builds) with build command `npm run build`, deploy command `npx wrangler deploy --env ''`, and the three `VITE_FIREBASE_*` values as build variables.
+
+## Removing a document made by mistake
+
+Administrators can **Discard** a document that was never issued: open it while it is a draft or in review, choose Discard and give a reason. It leaves the register for good; a copy (with who discarded it and why) is kept in `portalDiscarded`, which is part of every full backup, and the Activity log records it. Approved, issuing and issued documents cannot be discarded: an issued document is voided or reissued instead. Discarding a replacement draft frees the original to be reissued again. To bring one back, restore a full backup taken before it was discarded (restoring replaces records with the same id and deletes nothing), or ask a developer to re-create it from the copy in `portalDiscarded`.

@@ -36,15 +36,16 @@ function Tile({ icon: Icon, label, value, hint, href, tone }: { icon: LucideIcon
 const Figure = ({ value }: { value: number | null | undefined }) => value === undefined ? <span className="skeleton tile-skeleton" aria-label="Loading"/> : <>{value ?? '–'}</>;
 
 /** The landing screen: who you are, what needs doing, and what was done lately. Every block loads on its own, side by side. */
-export function Overview({ user, staff, offersInReview, offersLoading, onView, onNavigate }: {
-  user: User; staff: Staff; offersInReview: Offer[]; offersLoading: boolean; onView: (record: RecentDocument) => void; onNavigate: (hash: string) => void;
+export function Overview({ user, staff, soon, offersInReview, offersLoading, onView, onNavigate }: {
+  user: User; staff: Staff; soon: string[]; offersInReview: Offer[]; offersLoading: boolean; onView: (record: RecentDocument) => void; onNavigate: (hash: string) => void;
 }) {
   const people = staff.role === 'admin' || staff.role === 'hr';
+  const hidden = (key: string) => soon.includes(key);
   const counts = useLoad<Counts>(user, '/overview');
   const queues = useLoad<Queue[]>(user, '/oversight');
   const recent = useLoad<RecentDocument[]>(user, '/recent-documents');
   const open = (queues.data ?? []).filter(queue => queue.count > 0);
-  const waiting = queues.data ? (people ? offersInReview.length : 0) + open.reduce((sum, queue) => sum + queue.count, 0) : undefined;
+  const waiting = queues.data ? (people && !hidden('offers') ? offersInReview.length : 0) + open.reduce((sum, queue) => sum + queue.count, 0) : undefined;
   const ready = !offersLoading && waiting !== undefined;
 
   return <div className="overview">
@@ -54,30 +55,30 @@ export function Overview({ user, staff, offersInReview, offersLoading, onView, o
         <h1>{greeting()}, {staff.displayName.split(' ')[0]}</h1>
         <p className="welcome-date">{today()}</p>
       </div>
-      {people && <div className="welcome-actions">
-        <button className="button primary" onClick={() => onNavigate('#employees?new=1')}>Add employee</button>
-        <button className="button" onClick={() => onNavigate('#offers?new=1')}>New offer letter</button>
+      {people && (!hidden('employees') || !hidden('offers')) && <div className="welcome-actions">
+        {!hidden('employees') && <button className="button primary" onClick={() => onNavigate('#employees?new=1')}>Add employee</button>}
+        {!hidden('offers') && <button className="button" onClick={() => onNavigate('#offers?new=1')}>New offer letter</button>}
       </div>}
     </section>
 
     {staff.role === 'field'
-      ? <div className="tiles two"><Tile icon={BriefcaseBusiness} label="Your projects" hint="Projects assigned to you" href="#projects"/><Tile icon={ClipboardList} label="Field reports" hint="Submit and review reports" href="#reports"/></div>
+      ? <div className="tiles two">{!hidden('projects') && <Tile icon={BriefcaseBusiness} label="Your projects" hint="Projects assigned to you" href="#projects"/>}{!hidden('reports') && <Tile icon={ClipboardList} label="Field reports" hint="Submit and review reports" href="#reports"/>}</div>
       : <div className={'tiles' + (people ? '' : ' two')}>
         <Tile icon={ClipboardList} label="Awaiting action" tone={ready && waiting ? 'alert' : undefined} value={ready ? waiting : <Figure value={undefined}/>} hint={ready && waiting === 0 ? 'All caught up' : 'Items that need a decision'}/>
-        {people && <Tile icon={Users} label="Employees" value={<Figure value={counts.error ? null : counts.data?.employees}/>} hint="In the directory" href="#employees"/>}
+        {people && !hidden('employees') && <Tile icon={Users} label="Employees" value={<Figure value={counts.error ? null : counts.data?.employees}/>} hint="In the directory" href="#employees"/>}
         <Tile icon={FileText} label="Issued this month" value={<Figure value={counts.error ? null : counts.data?.issuedThisMonth}/>} hint="Official documents"/>
-        {people && <Tile icon={BriefcaseBusiness} label="Projects" value={<Figure value={counts.error ? null : counts.data?.projects}/>} hint="Including government" href="#projects"/>}
+        {people && !hidden('projects') && <Tile icon={BriefcaseBusiness} label="Projects" value={<Figure value={counts.error ? null : counts.data?.projects}/>} hint="Including government" href="#projects"/>}
       </div>}
 
     {staff.role !== 'field' && <div className="overview-columns">
       <section className="panel">
         <header className="panel-title"><div><h2>Needs attention</h2><p>Waiting for a review, approval or issue.</p></div>
-          {people && <a href="#offers?queue=review" className="text-link">Offer queue <ArrowUpRight size={15}/></a>}</header>
+          {people && !hidden('offers') && <a href="#offers?queue=review" className="text-link">Offer queue <ArrowUpRight size={15}/></a>}</header>
         {queues.error ? <p className="empty" role="alert">{queues.error}</p>
           : !ready ? <SkeletonList rows={3} label="Loading what needs attention"/>
             : waiting === 0 ? <Empty icon={CircleCheck} title="You're all caught up" hint="Nothing is waiting for review, approval or issue."/>
               : <ul className="queue">
-                {people && offersInReview.slice(0, 5).map(offer => <li key={offer.id}><a className="row-link" href="#offers?queue=review">
+                {people && !hidden('offers') && offersInReview.slice(0, 5).map(offer => <li key={offer.id}><a className="row-link" href="#offers?queue=review">
                   <span className="row-icon" aria-hidden="true"><FileText size={17}/></span>
                   <span className="row-main"><strong>{offer.employee.name}</strong><span>Offer letter · {offer.employee.title}</span></span>
                   <span className={'status ' + offer.state}>{offerStatus[offer.state]}</span><ChevronRight size={16} className="row-arrow" aria-hidden="true"/></a></li>)}

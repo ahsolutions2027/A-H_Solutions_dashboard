@@ -1,0 +1,76 @@
+import { test, expect, type APIRequestContext } from '@playwright/test';
+
+const password = 'LocalPreview26!';
+async function token(request: APIRequestContext, account: string) {
+  const response = await request.post('http://127.0.0.1:9191/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=local-emulator',
+    { data: { email: account + '@example.test', password, returnSecureToken: true } });
+  return { Authorization: 'Bearer ' + (await response.json()).idToken };
+}
+
+test('only never-issued documents can be discarded, by an administrator, with a reason, and a copy is kept', async ({ request }) => {
+  const admin = await token(request, 'admin'), hr = await token(request, 'hr');
+  const draft = async () => (await (await request.post('/api/offers', { headers: admin, data: { employeeId: 'DEMO-001', letterDate: '2026-12-01' } })).json()).id as string;
+  const discard = (id: string, data: object = { action: 'discard', reason: 'Started by mistake' }, headers = admin) =>
+    request.post(`/api/offers/${id}/revision`, { headers, data });
+
+  const first = await draft();
+  expect((await discard(first, { action: 'discard', reason: 'x' }, hr)).status()).toBe(403);
+  expect((await discard(first, { action: 'discard' })).status()).toBe(400);
+  const done = await discard(first);
+  expect(done.ok()).toBe(true);
+  expect(await done.json()).toEqual({ discarded: true, id: first });
+  expect((await request.get(`/api/offers/${first}/record`, { headers: admin })).status()).toBe(404);
+  expect((await discard(first)).status()).toBe(404);
+  const listed = await (await request.get('/api/offers', { headers: admin })).json();
+  expect(listed.items.some((item: { id: string }) => item.id === first)).toBe(false);
+
+  // The copy is part of every backup, with who discarded it and why.
+  const backup = await (await request.get('/api/system/backup?collection=portalDiscarded', { headers: admin })).json();
+  const kept = backup.items.find((item: { data: { record: { id: string } } }) => item.data.record?.id === first);
+  expect(kept.data.reason).toBe('Started by mistake');
+  expect(kept.data.record.employee.code).toBe('DEMO-001');
+
+  // A document in review can be discarded; an approved one cannot.
+  const reviewed = await draft();
+  expect((await request.post(`/api/offers/${reviewed}/action`, { headers: admin, data: { action: 'submit' } })).ok()).toBe(true);
+  expect((await discard(reviewed)).ok()).toBe(true);
+  const approved = await draft();
+  for (const action of ['submit', 'approve']) await request.post(`/api/offers/${approved}/action`, { headers: admin, data: { action } });
+  const refused = await discard(approved);
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).error).toMatch(/Only drafts/);
+  expect((await request.get(`/api/offers/${approved}/record`, { headers: admin })).ok()).toBe(true);
+
+  // Other document types use the same rule.
+  const person = await (await request.get('/api/employees/DEMO-001', { headers: admin })).json();
+  const letter = await request.post('/api/modules/experience', { headers: admin, data: { employeeId: 'DEMO-001', date: '2026-12-02', endDate: '2026-12-01', notes: '' } });
+  if (letter.ok() && person.joiningDate <= '2026-12-01') {
+    const { id } = await letter.json();
+    expect((await request.post(`/api/modules/experience/${id}/revision`, { headers: admin, data: { action: 'discard', reason: 'Wrong person' } })).ok()).toBe(true);
+    expect((await request.get(`/api/modules/experience/${id}/record`, { headers: admin })).status()).toBe(404);
+  }
+});
+
+test('discarding a replacement draft frees the original to be reissued again', async ({ page, request }) => {
+  const admin = await token(request, 'admin');
+  const created = await (await request.post('/api/offers', { headers: admin, data: { employeeId: 'DEMO-001', letterDate: '2026-12-03' } })).json();
+  for (const action of ['submit', 'approve']) expect((await request.post(`/api/offers/${created.id}/action`, { headers: admin, data: { action } })).ok()).toBe(true);
+  await page.goto('/#offers');
+  await page.getByLabel('Work email').fill('admin@example.test');
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await page.reload();
+  await page.locator(`[data-offer-id="${created.id}"]`).getByRole('button', { name: 'Open offer' }).click();
+  await page.getByRole('button', { name: 'Issue offer', exact: true }).click();
+  await expect(page.getByTitle('Issued PDF')).toBeVisible();
+
+  const replacement = await (await request.post(`/api/offers/${created.id}/revision`, { headers: admin, data: { action: 'reissue', reason: 'Salary corrected' } })).json();
+  expect((await (await request.get(`/api/offers/${created.id}/record`, { headers: admin })).json()).replacementId).toBe(replacement.id);
+  expect((await request.post(`/api/offers/${replacement.id}/revision`, { headers: admin, data: { action: 'discard', reason: 'Not needed' } })).ok()).toBe(true);
+  expect((await (await request.get(`/api/offers/${created.id}/record`, { headers: admin })).json()).replacementId).toBeUndefined();
+  // The original can now be reissued afresh, and an issued document still cannot be discarded.
+  expect((await request.post(`/api/offers/${created.id}/revision`, { headers: admin, data: { action: 'reissue', reason: 'Try again' } })).status()).toBe(201);
+  const issued = await request.post(`/api/offers/${created.id}/revision`, { headers: admin, data: { action: 'discard', reason: 'No' } });
+  expect(issued.status()).toBe(409);
+});

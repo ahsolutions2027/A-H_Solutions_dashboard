@@ -1,6 +1,6 @@
 import { documentRevisionSchema, type DocumentVersion, type Staff } from '../shared/domain';
 import type { Env } from './environment';
-import { database, type Database } from './database';
+import { database, WriteConflict, type Database, type Write } from './database';
 import { body, HttpError, json } from './http';
 import { audit } from './offers';
 
@@ -19,8 +19,30 @@ export async function reviseDocument<T extends Versioned>(
   const stored = await db.get<T>(collection, id);
   if (!stored) throw new HttpError(404, 'Document was not found.');
   const source = stored.data;
-  if (source.state !== 'issued') throw new HttpError(409, 'Issue the original document first.');
   const now = new Date().toISOString();
+  if (command.action === 'discard') {
+    // Only a document that was never issued can be discarded. The full record is kept in portalDiscarded (and so in every backup).
+    if (!['draft', 'review'].includes(source.state)) throw new HttpError(409, 'Only drafts and documents in review can be discarded. Issued documents are voided instead.');
+    const writes: Write[] = [
+      { collection, id, updateTime: stored.updateTime, remove: true, data: {} },
+      { collection: 'portalDiscarded', id: `${collection}:${id}`, data: { collection, id, record: source, reason: command.reason, discardedBy: staff.uid, discardedAt: now } },
+      audit(staff, 'discard-document', id),
+    ];
+    // A discarded replacement draft frees the original document to be reissued again.
+    if (source.replacesId) {
+      const original = await db.get<T>(collection, source.replacesId);
+      if (original && original.data.replacementId === id) {
+        const { replacementId: _link, ...rest } = original.data;
+        writes.push({ collection, id: original.data.id, updateTime: original.updateTime, data: { ...rest, updatedAt: now } });
+      }
+    }
+    try { await db.commit(writes); } catch (error) {
+      if (error instanceof WriteConflict) throw new HttpError(409, 'This document changed a moment ago. Reopen it and try again.');
+      throw error;
+    }
+    return json({ discarded: true, id });
+  }
+  if (source.state !== 'issued') throw new HttpError(409, 'Issue the original document first.');
   if (command.action === 'void') {
     if (source.voidedAt) return json(source);
     const data = { ...source, voidedAt: now, voidedBy: staff.uid, voidReason: command.reason, updatedAt: now };

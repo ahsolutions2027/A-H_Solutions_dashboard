@@ -15,11 +15,13 @@ import { payrollRun } from './payrollRuns';
 import { employeeCollection, employeeProfile, employmentEntry } from './employees';
 import { health, system } from './system';
 import { templates } from './templates';
+import { blockIfSoon, heldSections } from './features';
 
 async function api(request: Request, env: Env) {
   const url = new URL(request.url);
   const staff = await authenticate(request, env);
   if (!staff) throw new HttpError(401, 'An active staff account is required.');
+  blockIfSoon(env, url.pathname, request.method);
   const systemRoute = url.pathname.match(/^\/api\/system\/(usage|status|backup|backup-done|audit|verify|repair)$/);
   if (systemRoute) return system(request, env, staff, systemRoute[1] ?? '');
   const templateRoute = url.pathname.match(/^\/api\/templates(?:\/(.*))?$/);
@@ -42,7 +44,8 @@ async function api(request: Request, env: Env) {
       { module: 'experience', title: 'Experience letters awaiting action', states: ['review', 'approved', 'issuing'] },
     ];
     const db = database(env);
-    const visible = staff.role === 'field' ? [] : queues.filter(queue => canReadModule(queue.module, staff.role));
+    const held = heldSections(env);
+    const visible = staff.role === 'field' ? [] : queues.filter(queue => canReadModule(queue.module, staff.role) && !held.includes(queue.module));
     return json(await Promise.all(visible.map(async queue => ({
       module: queue.module, title: queue.title, states: queue.states, count: await db.countByState('portal_' + queue.module, queue.states),
     }))));
@@ -53,14 +56,16 @@ async function api(request: Request, env: Env) {
     if (staff.role === 'field') return json({});
     const db = database(env);
     const since = businessDate().slice(0, 8) + '01';
+    const held = heldSections(env);
     const documents = [
-      ...(['admin', 'hr'].includes(staff.role) ? [offersCollection] : []),
-      ...documentModules.filter(key => canReadModule(key, staff.role)).map(key => 'portal_' + key),
+      ...(['admin', 'hr'].includes(staff.role) && !held.includes('offers') ? [offersCollection] : []),
+      ...documentModules.filter(key => canReadModule(key, staff.role) && !held.includes(key)).map(key => 'portal_' + key),
     ];
     const people = ['admin', 'hr'].includes(staff.role);
     const [employees, projects, government, issuedThisMonth] = await Promise.all([
-      people ? db.total(employeeCollection) : null, people ? db.total('portal_projects') : null,
-      people ? db.total('portal_government') : null, db.issuedSince(documents, since),
+      people && !held.includes('employees') ? db.total(employeeCollection) : null,
+      people && !held.includes('projects') ? db.total('portal_projects') : null,
+      people && !held.includes('government') ? db.total('portal_government') : null, db.issuedSince(documents, since),
     ]);
     return json({ employees, projects: projects === null ? null : projects + (government ?? 0), issuedThisMonth });
   }
@@ -68,9 +73,10 @@ async function api(request: Request, env: Env) {
   if (url.pathname === '/api/recent-documents' && request.method === 'GET') {
     if (staff.role === 'field') return json([]);
     const db = database(env);
+    const held = heldSections(env);
     const collections = [
-      ...(['admin', 'hr'].includes(staff.role) ? [offersCollection] : []),
-      ...documentModules.filter(key => canReadModule(key, staff.role)).map(key => 'portal_' + key),
+      ...(['admin', 'hr'].includes(staff.role) && !held.includes('offers') ? [offersCollection] : []),
+      ...documentModules.filter(key => canReadModule(key, staff.role) && !held.includes(key)).map(key => 'portal_' + key),
     ];
     const batches = [await db.recentIssued<Offer | ModuleRecord>(collections, 20)];
     return json(batches.flat().filter(record => !record.voidedAt && !record.supersededAt)
@@ -109,7 +115,10 @@ async function api(request: Request, env: Env) {
     const id = identifier.parse(employeeDocuments[1]);
     if (!await db.get<Employee>(employeeCollection, id)) throw new HttpError(404, 'Employee was not found.');
     const archive = await db.issuedDocuments(id);
-    return json({ ...archive, documents: archive.documents.filter(record => staff.role === 'admin' || record.module !== 'payslips') });
+    // A section held back as "Coming soon" must not leak through an employee's list of issued documents either.
+    const held = heldSections(env);
+    return json({ items: held.includes('offers') ? [] : archive.items,
+      documents: archive.documents.filter(record => (staff.role === 'admin' || record.module !== 'payslips') && !held.includes(record.module)) });
   }
   if (url.pathname === '/api/offers') {
     if (request.method === 'GET') {

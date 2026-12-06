@@ -6,6 +6,11 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   Strict-Transport-Security: max-age=31536000; includeSubDomains
+# The page itself is checked for a newer release on every visit; only the numbered files under /assets are kept for a year.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 /fonts/*

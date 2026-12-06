@@ -277,3 +277,16 @@ a.row-link:hover { background: #f7f9fa; }
 input, select, textarea { font-weight: 450; font-size: .9rem; line-height: 1.45; }
 input::placeholder, textarea::placeholder { color: #8795a3; font-weight: 400; }
 @media (max-width: 700px) { .viewer .record-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; } .viewer .record-actions .button { min-width: 0; } }
+
+/* Coming soon and module access */
+.coming-soon { display: grid; justify-items: center; text-align: center; gap: .5rem; padding: clamp(2rem, 8vw, 4.5rem) 1.25rem; }
+.coming-soon h2 { font-size: clamp(1.3rem, 3vw, 1.8rem); letter-spacing: -.04em; }
+.coming-soon p { margin: 0; color: var(--secondary); max-width: 46ch; }
+.coming-soon .eyebrow { margin: .4rem 0 0; }
+.coming-soon .button { margin-top: 1rem; }
+.empty-icon.large { width: 58px; height: 58px; background: #f6efdc; color: #7a5200; }
+.nav-group a .soon-tag { margin-left: auto; font: 500 .62rem Spline, monospace; letter-spacing: .08em; text-transform: uppercase; color: #ffdf91; border: 1px solid #ffdf9155; border-radius: 4px; padding: .08rem .35rem; }
+
+.update-notice { position: fixed; z-index: 20; left: 50%; bottom: 1.1rem; transform: translateX(-50%); display: flex; align-items: center; gap: .9rem; width: max-content; max-width: calc(100vw - 1.5rem); padding: .6rem .7rem .6rem 1rem; background: var(--navy); color: white; border-radius: 10px; box-shadow: 0 8px 28px #10243740; font-size: .86rem; font-weight: 600; }
+.update-notice span { flex: 1; min-width: 0; }
+.update-notice .button { flex: none; }

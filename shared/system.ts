@@ -4,7 +4,7 @@ import { documentModules } from './modules';
 export const backupCollections = [
   'portalStaff', 'portalEmployees', 'portalEmployment', 'portalAssignments', 'portalOffers', 'portalPayrollRuns', 'portalAudit',
   'portal_projects', 'portal_government', 'portal_credentials', 'portal_attendance', 'portal_performance', 'portal_reports',
-  'portal_agreements', 'portal_payslips', 'portal_experience', 'portalTemplates', 'portalTemplateVersions',
+  'portal_agreements', 'portal_payslips', 'portal_experience', 'portalTemplates', 'portalTemplateVersions', 'portalDiscarded',
 ] as const;
 export const issuedCollections = ['portalOffers', ...documentModules.map(key => 'portal_' + key)];
 

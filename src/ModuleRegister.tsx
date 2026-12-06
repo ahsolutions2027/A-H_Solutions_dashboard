@@ -9,7 +9,7 @@ import { downloadCsv, fetchAll, fileDate } from './csv';
 import { api, type PageResult } from './client';
 import { finishIssue, pdfBlob } from './pdfClient';
 import { ModuleForm, type ModuleOptions } from './ModuleForm';
-import { DocumentRevision } from './DocumentRevision';
+import { DocumentRevision, type RevisionAction } from './DocumentRevision';
 import { PayrollRun } from './PayrollRun';
 import { Milestones, ProjectHistory } from './ProjectHistory';
 import { moduleCatalog, moduleStateLabels, recordValue } from './moduleCatalog';
@@ -138,10 +138,17 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
     });
   }
 
-  function revise(action: 'reissue' | 'void', reason: string) {
+  function revise(action: RevisionAction, reason: string) {
     if (!selected) return;
     void mutate(async () => {
-      upsert(await api<ModuleRecord>(user, `${path}/${selected.id}/revision`, { action, reason }));
+      const result = await api<ModuleRecord | { discarded: true }>(user, `${path}/${selected.id}/revision`, { action, reason });
+      if ('discarded' in result) {
+        setData(previous => ({ ...previous, items: previous.items.filter(item => item.id !== selected.id) }));
+        setSelected(null);
+        setNotice('Document discarded. A copy is kept in the backup.');
+        return;
+      }
+      upsert(result);
       setNotice(action === 'void' ? 'Document voided. The original PDF remains in the archive.' : 'Linked document opened.');
     });
   }
@@ -276,7 +283,7 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
 
 export function ModuleDocument({ user, staff, record, error = '', busy = false, onUpdate, onRevision, onEdit, onClose }: {
   user: User; staff: Staff; record: ModuleRecord; error?: string; busy?: boolean;
-  onUpdate?: (action: OfferAction) => void; onRevision?: (action: 'reissue' | 'void', reason: string) => void;
+  onUpdate?: (action: OfferAction) => void; onRevision?: (action: RevisionAction, reason: string) => void;
   onEdit?: () => void; onClose: () => void;
 }) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
@@ -305,7 +312,7 @@ export function ModuleDocument({ user, staff, record, error = '', busy = false, 
     {(error || pdfError) && <p className="error" role="alert">{error || pdfError}</p>}
     {pdf ? <iframe title={record.state === 'issued' ? 'Issued PDF' : 'Draft PDF preview'} src={pdf}/> : !pdfError && <p className="empty" role="status">Preparing PDF preview…</p>}
     {(record.voidReason || record.revisionReason) && <p className="detail-alert">{record.voidReason ? 'Void reason' : 'Revision reason'} · {record.voidReason ?? record.revisionReason}</p>}
-    {record.state === 'issued' && staff.role === 'admin' && onRevision && <DocumentRevision record={record} busy={busy} onSubmit={onRevision}/>}
+    {['issued', 'draft', 'review'].includes(record.state) && staff.role === 'admin' && onRevision && <DocumentRevision record={record} busy={busy} onSubmit={onRevision}/>}
     <footer className="viewer-footer">
       {record.state === 'draft' && onEdit && <button type="button" className="button" disabled={busy} onClick={onEdit}>Edit draft</button>}
       {pdf && <a className="button" download={`AH-${record.module}-${record.id.slice(0, 12)}.pdf`} href={pdf}>Download PDF</a>}

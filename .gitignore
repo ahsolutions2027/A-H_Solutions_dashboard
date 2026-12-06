@@ -8,3 +8,4 @@ playwright-report/
 test-results/
 firebase-debug.log
 firestore-debug.log
+.DS_Store

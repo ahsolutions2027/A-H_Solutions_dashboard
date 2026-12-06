@@ -101,3 +101,34 @@ test('official issuance requires a private company signature while drafts skip i
   assert.deepEqual(await loadIssuanceSignature({ ...env, DIRECTOR_SIGNATURE_KEY: key }, false), png);
   assert.equal(reads, 1);
 });
+
+import { blockIfSoon, sectionOfRequest } from '../worker/features';
+test('held sections are refused for every role, other addresses stay open', () => {
+  const env = {} as never;
+  assert.equal(sectionOfRequest('/api/offers/abc/action', 'POST'), 'offers');
+  assert.equal(sectionOfRequest('/api/modules/payslips', 'GET'), 'payslips');
+  assert.equal(sectionOfRequest('/api/payroll-runs/2026-11', 'GET'), 'payslips');
+  assert.equal(sectionOfRequest('/api/employees', 'GET'), null);
+  assert.equal(sectionOfRequest('/api/employees/DEMO-001', 'GET'), 'employees');
+  assert.equal(sectionOfRequest('/api/overview', 'GET'), null);
+  // The agreement form reads its project list from its own options address, so holding Projects does not break it.
+  assert.equal(sectionOfRequest('/api/modules/agreements/options', 'GET'), 'agreements');
+  assert.doesNotThrow(() => blockIfSoon(env, '/api/modules/agreements/options', 'GET', ['projects', 'government', 'payslips', 'experience', 'credentials', 'attendance', 'performance', 'reports']));
+  assert.doesNotThrow(() => blockIfSoon(env, '/api/employees', 'GET', ['projects']));
+  assert.throws(() => blockIfSoon(env, '/api/offers', 'GET', ['offers']), /coming soon/i);
+  assert.throws(() => blockIfSoon(env, '/api/modules/payslips', 'POST', ['payslips']), /coming soon/i);
+  assert.doesNotThrow(() => blockIfSoon(env, '/api/offers', 'GET', []));
+  assert.doesNotThrow(() => blockIfSoon(env, '/api/modules/attendance', 'GET', ['offers']));
+});
+
+import { bundleOf } from '../src/bundle';
+test('a new release is recognised by its main script or stylesheet name', () => {
+  const page = (script: string, style = 'index-AAA.css') => `<script type="module" crossorigin src="/assets/${script}"></script><link rel="stylesheet" href="/assets/${style}"><link rel="modulepreload" href="/assets/offerPdf-LAZY.js">`;
+  assert.equal(bundleOf(page('index-erbkmsgX.js')), '/assets/index-AAA.css /assets/index-erbkmsgX.js');
+  assert.notEqual(bundleOf(page('index-NEW12345.js')), bundleOf(page('index-erbkmsgX.js')));
+  // A release that only changes the look still counts as new.
+  assert.notEqual(bundleOf(page('index-erbkmsgX.js', 'index-BBB.css')), bundleOf(page('index-erbkmsgX.js')));
+  // Files fetched later on demand do not make a tab look out of date.
+  assert.equal(bundleOf(page('index-erbkmsgX.js') + '<link rel="modulepreload" href="/assets/typefaces-OTHER.js">'), bundleOf(page('index-erbkmsgX.js')));
+  assert.equal(bundleOf('<script type="module" src="/src/main.tsx"></script>'), null);
+});
