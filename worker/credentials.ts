@@ -1,4 +1,5 @@
 import { type ModuleInput } from '../shared/modules';
+import { identifier } from '../shared/domain';
 import { emulatorOrigin, type Env } from './environment';
 import { serviceToken } from './googleAuth';
 import { HttpError } from './http';
@@ -8,10 +9,46 @@ function identityOrigin(env: Env) {
   return emulator ? emulator + '/identitytoolkit.googleapis.com/v1' : 'https://identitytoolkit.googleapis.com/v1';
 }
 
-export async function provisionFieldIdentity(env: Env, input: ModuleInput<'credentials'>, uid: string) {
+async function accountsApi(env: Env) {
   const root = `${identityOrigin(env)}/projects/${env.FIREBASE_PROJECT_ID}/accounts`;
   const token = await serviceToken(env);
   const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
+  return { root, headers };
+}
+
+export async function findOrCreateStaffIdentity(env: Env, email: string, displayName: string) {
+  const { root, headers } = await accountsApi(env);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email)));
+  const uid = 'staff-' + Array.from(hash.slice(0, 20), byte => byte.toString(16).padStart(2, '0')).join('');
+  const created = await fetch(root, {
+    method: 'POST', headers, signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({ localId: uid, email, displayName, password: crypto.randomUUID() + crypto.randomUUID() }),
+  });
+  if (created.ok) {
+    const account = await created.json<{ localId: string }>();
+    if (account.localId !== uid) throw new HttpError(503, 'The sign-in service returned an unexpected account.');
+    return uid;
+  }
+  const failure = await created.json<{ error?: { message?: string } }>().catch(() => null);
+  if (!['EMAIL_EXISTS', 'DUPLICATE_LOCAL_ID'].includes(failure?.error?.message ?? '')) {
+    throw new HttpError(503, 'The sign-in account could not be created. Try again.');
+  }
+  const lookup = await fetch(root + ':lookup', {
+    method: 'POST', headers, signal: AbortSignal.timeout(8000), body: JSON.stringify({ email: [email] }),
+  });
+  if (!lookup.ok) throw new HttpError(503, 'The existing sign-in account could not be checked. Try again.');
+  const { users } = await lookup.json<{ users?: { localId: string; email?: string; emailVerified?: boolean; disabled?: boolean }[] }>();
+  const existing = users?.find(user => user.email?.toLowerCase() === email);
+  if (!existing || existing.disabled) throw new HttpError(409, 'Check this email and whether its Firebase account is enabled.');
+  // A retry can resume an account created by this endpoint. Other accounts must have verified the email.
+  if (existing.localId !== uid && !existing.emailVerified) {
+    throw new HttpError(409, 'Firebase already has this email. Verify the email address before granting access.');
+  }
+  return identifier.parse(existing.localId);
+}
+
+export async function provisionFieldIdentity(env: Env, input: ModuleInput<'credentials'>, uid: string) {
+  const { root, headers } = await accountsApi(env);
   const result = await fetch(root, {
     method: 'POST', headers, signal: AbortSignal.timeout(8000),
     body: JSON.stringify({

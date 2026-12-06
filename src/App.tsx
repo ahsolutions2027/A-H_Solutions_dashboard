@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from 'react';
 import { onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import { ArrowUpRight, BriefcaseBusiness, CalendarCheck, ChartNoAxesCombined, ClipboardList, FileBadge2, FilePenLine, History, FileSignature, FileText, KeyRound, LayoutDashboard, Landmark, LogOut, Menu, Plus, Receipt, Search, Users, X } from 'lucide-react';
+import { ArrowUpRight, BriefcaseBusiness, CalendarCheck, ChartNoAxesCombined, ClipboardList, FileBadge2, FilePenLine, History, FileSignature, FileText, KeyRound, LayoutDashboard, Landmark, LogOut, Menu, Plus, Receipt, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { type Employee, type Offer, type OfferAction, type Staff, businessDate, compensationSummary, documentStatus, formatMoney, nextOfferState } from '../shared/domain';
 import { api, auth, request, type PageResult } from './client';
 import { finishIssue, pdfBlob } from './pdfClient';
@@ -21,19 +21,22 @@ import { AuditLog } from './AuditLog';
 import { TemplateEditor, unsavedWording } from './TemplateEditor';
 import { Overview, type RecentDocument } from './Overview';
 import { Empty, SkeletonTable } from './ui';
+import { roleNames } from '../shared/staffAccess';
+import { LoginRoles } from './LoginRoles';
+
+const StaffAccess = lazy(() => import('./StaffAccess'));
 
 const groups = [
   { name: 'Workspace', links: [['overview', 'Overview', LayoutDashboard], ['employees', 'Employees', Users], ['projects', 'Projects', BriefcaseBusiness]] },
   { name: 'Documents & Pay', links: [['offers', 'Offer letters', FileText], ['agreements', 'Agreements', FileSignature], ['payslips', 'Payslips', Receipt], ['experience', 'Experience letters', FileBadge2]] },
   { name: 'Operations', links: [['government', 'Government projects', Landmark], ['credentials', 'Field credentials', KeyRound], ['attendance', 'Daily attendance', CalendarCheck], ['performance', 'Performance tracking', ChartNoAxesCombined], ['reports', 'Field reports', ClipboardList]] },
-  { name: 'Administration', links: [['templates', 'Document wording', FilePenLine], ['audit', 'Activity log', History]] },
+  { name: 'Administration', links: [['staff-access', 'Staff access', ShieldCheck], ['templates', 'Document wording', FilePenLine], ['audit', 'Activity log', History]] },
 ] as const;
 const allLinks = groups.flatMap(group => [...group.links]);
 const ready = new Set(['overview', 'employees', 'offers']);
 const offerStatus: Record<Offer['state'], string> = {
   draft: 'Draft', review: 'In review', approved: 'Approved', issuing: 'Issuance pending', issued: 'Issued',
 };
-const roleName = { admin: 'Administrator', hr: 'HR staff', payroll: 'Payroll staff', field: 'Field staff' };
 const displayDate = (date: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(date));
 
 function Brand() {
@@ -64,18 +67,33 @@ function Login({ user, message }: { user: User | null; message: string }) {
     finally { setBusy(false); }
   }
   return <main className="sign-in">
-    <aside className="sign-in-brand"><Brand/><div><p className="eyebrow">Staff portal</p><h1>HR &amp; Operations</h1><p>Manage people and the documents that support their work.</p></div></aside>
-    <section>
+    <div className="sign-in-brand">
+      <Brand/>
+      <div className="sign-in-lockup" aria-hidden="true">
+        <div className="sign-in-mark">
+          <img src="/brand/document-logo.png" alt="" width="1000" height="562"/>
+        </div>
+        <p>A&amp;H SOLUTIONS</p>
+      </div>
+      <div className="sign-in-intro">
+        <p className="eyebrow">Staff portal</p>
+        <h1>HR &amp; Operations</h1>
+        <p>Manage people and the documents that support their work.</p>
+      </div>
+    </div>
+    <section className="sign-in-access" aria-labelledby="sign-in-title">
       <div className="login-panel">
-        <p className="eyebrow">A&amp;H Solutions</p><h2>Staff sign-in</h2>
+        <h2 id="sign-in-title">{resetting ? 'Set or reset your password' : 'Staff sign-in'}</h2>
+        {!user && !resetting && <LoginRoles/>}
         {!auth ? <p role="alert" className="error">Firebase sign-in is not configured for this environment.</p> :
           user ? <><p role={message ? 'alert' : 'status'}>{message || 'Checking staff access…'}</p><button className="button" onClick={() => void signOut(auth!)}>Sign out</button></> :
           <form onSubmit={submit}>
+            {resetting && <p className="login-help">Enter your work email to request a password setup link.</p>}
             <label>Work email<input name="email" type="email" required autoComplete="username"/></label>
             {!resetting && <label>Password<input name="password" type="password" required autoComplete="current-password"/></label>}
             {error && <p role="alert" className="error">{error}</p>}
             {notice && <p role="status">{notice}</p>}
-            <button className="button primary" disabled={busy}>{resetting ? 'Send password setup link' : 'Sign in'} <ArrowUpRight size={17}/></button>
+            <button className="button primary" disabled={busy}>{resetting ? 'Send password setup link' : 'Sign in'} <ArrowUpRight size={17} aria-hidden="true"/></button>
             <button type="button" className="text-link" onClick={() => { setResetting(!resetting); setNotice(''); setError(''); }}>
               {resetting ? 'Back to sign-in' : 'Set or reset your password'}
             </button>
@@ -256,7 +274,7 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
     <div className="work-area">
       <header className="topbar">
         <div className="location"><button className="icon-button open-drawer" aria-label="Open navigation" onClick={() => setDrawer(true)}><Menu size={20}/></button><span>Staff portal</span><span className="slash">/</span><strong>{title}</strong></div>
-        <div className="identity"><div className="initial" aria-hidden="true">{staff.displayName.charAt(0)}</div><div><strong>{staff.displayName}</strong><small>{roleName[staff.role]}</small></div><button className="icon-button" aria-label="Sign out" onClick={() => void signOut(auth!)}><LogOut size={18}/></button></div>
+        <div className="identity"><div className="initial" aria-hidden="true">{staff.displayName.charAt(0)}</div><div><strong>{staff.displayName}</strong><small>{roleNames[staff.role]}</small></div><button className="icon-button" aria-label="Sign out" onClick={() => void signOut(auth!)}><LogOut size={18}/></button></div>
       </header>
       <main id="main-content" className="content">
         {section !== 'overview' && <div className="page-head"><div><p className="eyebrow">HR &amp; Operations</p><h1>{title}</h1></div>
@@ -324,6 +342,9 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
         </>}
         {section === 'templates' && (staff.role === 'admin' ? <TemplateEditor user={user}/> : <p role="alert" className="error">Only administrators can change document wording.</p>)}
         {section === 'audit' && (staff.role === 'admin' ? <AuditLog user={user}/> : <p role="alert" className="error">Only administrators can view the activity log.</p>)}
+        {section === 'staff-access' && (staff.role === 'admin'
+          ? <Suspense fallback={<SkeletonTable columns={4}/>}><StaffAccess user={user}/></Suspense>
+          : <p role="alert" className="error">Only administrators can manage staff access.</p>)}
         {isModule(section) && !isSoon(section) && <ModuleRegister key={section + sectionQuery} module={section} user={user} staff={staff} queue={new URLSearchParams(sectionQuery).get('states') ?? ''}/>}
         {archived && <ModuleDocument user={user} staff={staff} record={archived} onClose={() => setArchived(null)}/>}
         {selected && <DocumentViewer key={selected.id + (selected.voidedAt ?? '')} offer={selected} staff={staff} pdf={pdf} busy={busy} error={error} onClose={() => setSelected(null)} onAction={name => void action(selected, name)} onRevision={(name, reason) => void run(async () => {

@@ -162,7 +162,7 @@ export function database(env: Env) {
    * Saves several records together, or none. A write without an updateTime creates a new record and fails if it exists;
    * a write with one updates only if the record is still at that revision. Either failure raises WriteConflict.
    */
-  async function commit(writes: Write[]) {
+  async function commit(writes: Write[], guard?: D1PreparedStatement) {
     const statements = writes.flatMap(({ collection, id, data, updateTime, remove }) => {
       if (remove) {
         // A removal only succeeds if nobody changed the record since it was read; otherwise the whole batch is rolled back.
@@ -187,7 +187,7 @@ export function database(env: Env) {
       ];
     });
     try {
-      await db.batch(statements);
+      await db.batch(guard ? [guard, ...statements] : statements);
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (/UNIQUE|PRIMARY KEY|malformed JSON/i.test(message)) throw new WriteConflict();

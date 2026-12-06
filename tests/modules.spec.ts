@@ -90,6 +90,17 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
   await action('credentials', account, 'deactivate');
   expect((await request.get('/api/modules/reports', { headers: assigned })).status()).toBe(401);
   await action('credentials', account, 'restore');
+  const revokedFromStaffAccess = await request.post(`/api/staff-access/${account.accountUid}`, { headers: admin, data: {
+    previous: { role: 'field', active: true }, role: 'field', active: false,
+  } });
+  expect(revokedFromStaffAccess.ok(), await revokedFromStaffAccess.text()).toBe(true);
+  expect((await request.get('/api/modules/reports', { headers: assigned })).status()).toBe(401);
+  const credentials = await request.get('/api/modules/credentials?states=inactive', { headers: admin });
+  expect(credentials.ok()).toBe(true);
+  expect((await credentials.json()).items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: account.id, state: 'inactive' }),
+  ]));
+  await action('credentials', account, 'restore');
 
   const agreement = await add('agreements', { employeeId, projectId: gov.id, date: '2026-11-13', position: 'Operation Head (Government Projects)', monthlyBase: 0, profitShare: 0,
     fallback: 0, baseline: 10000000, multiplier: 2, privateRate: 5000, governmentRate: 15000, recruitmentScope: 'both' });

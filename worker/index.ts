@@ -5,6 +5,7 @@ import { officialPdf, readUpload } from './archive';
 import { loadIssuanceSignature } from './documentBrand';
 import { applyOfferAction, audit, offerBytes, offersCollection } from './offers';
 import { authenticate } from './staff';
+import { staffAccess } from './staffAccess';
 import { canReadModule, documentModules, type ModuleKey, type ModuleRecord } from '../shared/modules';
 
 import { body, HttpError, json, noCache } from './http';
@@ -27,6 +28,8 @@ async function api(request: Request, env: Env) {
   const templateRoute = url.pathname.match(/^\/api\/templates(?:\/(.*))?$/);
   if (templateRoute) return templates(request, env, staff, (templateRoute[1] ?? '').split('/').filter(Boolean));
   if (url.pathname === '/api/session' && request.method === 'GET') return json({ ...staff, pdfMode: serverPdf(env) ? 'server' : 'browser' });
+  const staffRoute = url.pathname.match(/^\/api\/staff-access(?:\/([^/]+))?$/);
+  if (staffRoute) return staffAccess(request, env, staff, staffRoute[1]);
   if (url.pathname === '/api/brand/signature' && request.method === 'GET') {
     if (staff.role !== 'admin') throw new HttpError(403, 'Only administrators can issue official documents.');
     const png = await loadIssuanceSignature(env, false);

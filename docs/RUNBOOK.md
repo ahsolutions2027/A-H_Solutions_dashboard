@@ -14,7 +14,7 @@ Nothing is public: the browser can only call the Worker, which checks the signed
 - **Monthly (put it in a calendar):** Overview → System → **Download full backup**. Store the file somewhere private and separate from Cloudflare (it contains personal and payroll data). Then **Check issued PDFs**; if it lists problems, press **Repair from backup copies**.
 - **After every month-end payroll lock:** download a backup.
 - **Uptime:** point a free monitor at `/api/health` (it returns 200 when the database and storage are reachable, 503 otherwise).
-- **Staff leaving:** Field credentials → deactivate (field users), or set the staff record inactive. Access ends on their next request.
+- **Staff leaving:** Administration → Staff access → Edit access → Revoked. Access ends on their next request. (Field accounts can also be deactivated in Field credentials.)
 
 ## If something goes wrong
 - **Someone changed or deleted records by mistake (within 7 days):** `wrangler d1 time-travel info ah-dashboard` shows the current bookmark; `wrangler d1 time-travel restore ah-dashboard --timestamp <ISO time before the mistake>` rolls the whole database back (it also undoes legitimate changes made since, so export first with `npm run db:export -- before-restore.sql`).
@@ -72,3 +72,12 @@ Run these in the project folder (Node 22):
 ## Removing a document made by mistake
 
 Administrators can **Discard** a document that was never issued: open it while it is a draft or in review, choose Discard and give a reason. It leaves the register for good; a copy (with who discarded it and why) is kept in `portalDiscarded`, which is part of every full backup, and the Activity log records it. Approved, issuing and issued documents cannot be discarded: an issued document is voided or reissued instead. Discarding a replacement draft frees the original to be reissued again. To bring one back, restore a full backup taken before it was discarded (restoring replaces records with the same id and deletes nothing), or ask a developer to re-create it from the copy in `portalDiscarded`.
+
+
+## Giving, changing and removing access (Staff access)
+
+Administrators open **Administration → Staff access**.
+- **Add staff:** enter the full name, work email and role (Administrator, HR, Payroll or Field). A field account can also get one active project. The new person then uses **Set or reset your password** on the sign-in page to choose a password.
+- **Change a role or revoke/restore access:** Edit access, then Save. It takes effect on the person's next request, and every change is in the Activity log.
+- **Safeguards:** you cannot change your own access (ask another administrator), and an administrator who has just lost access cannot save a change. If the person already has a Firebase sign-in, it is reused only when its email is verified.
+- `node scripts/seed-staff.mjs email "Name" admin|hr|payroll` still works as a fallback if no administrator can sign in.
