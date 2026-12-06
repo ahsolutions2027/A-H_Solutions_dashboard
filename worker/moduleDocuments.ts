@@ -1,4 +1,5 @@
 import { loadDocumentFonts, loadDocumentLogo, loadIssuanceSignature } from './documentBrand';
+import { publishedTemplates } from './templates';
 import { renderOperationsPdf } from '../documents/operationsPdf';
 import { nextOfferState, type OfferAction, type OfferState, type Staff } from '../shared/domain';
 import { type ModuleInput, type ModuleRecord } from '../shared/modules';
@@ -16,7 +17,7 @@ export async function modulePdf(env: Env, request: Request, record: ModuleRecord
     loadIssuanceSignature(env, draft),
     loadDocumentFonts(env, request.url, record.template),
   ]);
-  return renderOperationsPdf(record, logo, draft, signature, fonts);
+  return renderOperationsPdf(record, logo, draft, signature, fonts, await publishedTemplates(database(env)));
 }
 
 export async function applyDocumentAction(env: Env, request: Request, staff: Staff, collection: string, id: string, action: OfferAction, uploaded?: UploadedPdf) {

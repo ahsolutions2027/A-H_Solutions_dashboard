@@ -230,12 +230,14 @@ export async function moduleApi(request: Request, env: Env, staff: Staff) {
         .parse({ project: url.searchParams.get('project'), from: url.searchParams.get('from'), to: url.searchParams.get('to') });
       if (filters.from && filters.to) ensure(filters.from <= filters.to, 400, 'The start date must precede the end date.');
       const scoped = staff.role === 'field';
+      const phrase = (url.searchParams.get('q') ?? '').trim().slice(0, 60).toLowerCase();
       if (!scoped && !states.length && !filters.project && !filters.from && !filters.to) {
-        return json(await db.list<ModuleRecord>(collection(key), url.searchParams.get('cursor')));
+        return json(await db.list<ModuleRecord>(collection(key), url.searchParams.get('cursor'), { search: phrase }));
       }
       const items = scoped ? await db.query<ModuleRecord>(collection(key), 'projectScope', await visibleProjects(db, staff))
-        : await db.find<ModuleRecord>(collection(key), { states, project: filters.project, from: filters.from, to: filters.to });
+        : await db.find<ModuleRecord>(collection(key), { states, project: filters.project, from: filters.from, to: filters.to, search: phrase });
       return json({ next: null, items: items.filter(record => {
+        if (scoped && phrase.length >= 2 && ![record.title, record.employee?.name, record.employee?.code].join(' ').toLowerCase().includes(phrase)) return false;
         const date = 'date' in record.input ? record.input.date : undefined;
         return (!scoped || !record.territory || inScope(staff, record.projectId, record.territory))
           && (!states.length || states.includes(record.state)) && (!filters.project || record.projectId === filters.project)

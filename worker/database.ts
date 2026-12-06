@@ -38,6 +38,15 @@ export function indexed(collection: string, data: object) {
   };
 }
 
+/** Matches a typed phrase against the name, code and title shown for a record. Wildcards typed by the user are taken literally. */
+function searchClause(phrase?: string | null) {
+  const text = (phrase ?? '').trim().toLowerCase();
+  if (text.length < 2) return { sql: '', values: [] as unknown[] };
+  const part = (path: string) => `coalesce(json_extract(snapshot,'${path}'),'')`;
+  const haystack = ['$.title', '$.name', '$.code', '$.employee.name', '$.employee.code'].map(part).join("||' '||");
+  return { sql: ` AND lower(${haystack}) LIKE ? ESCAPE '\\'`, values: [`%${text.replace(/[\\%_]/g, match => '\\' + match)}%`] };
+}
+
 export function database(env: Env) {
   const db = env.DB;
   const run = <T>(sql: string, ...values: unknown[]) => db.prepare(sql).bind(...values).all<T>().then(result => result.results);
@@ -48,14 +57,15 @@ export function database(env: Env) {
   }
 
   /** Newest first, 50 at a time. The cursor is opaque to callers. */
-  async function list<T>(collection: string, cursor: string | null = null, options: { state?: string; size?: number } = {}) {
+  async function list<T>(collection: string, cursor: string | null = null, options: { state?: string; size?: number; search?: string | null } = {}) {
     const size = options.size ?? PAGE;
     const [at, after] = cursor ? cursor.split('|') : [];
     const state = options.state ? ' AND workflow_state = ?' : '';
     const keyset = cursor && at !== undefined && after !== undefined ? ' AND (sort_at < ? OR (sort_at = ? AND id < ?))' : '';
-    const values: unknown[] = [collection, ...(options.state ? [options.state] : []), ...(keyset ? [at, at, after] : []), size + 1];
+    const match = searchClause(options.search);
+    const values: unknown[] = [collection, ...(options.state ? [options.state] : []), ...(keyset ? [at, at, after] : []), ...match.values, size + 1];
     const rows = await run<Row & { sort_at: string; id: string }>(
-      `SELECT snapshot, rev, sort_at, id FROM records WHERE collection = ?${state}${keyset} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values);
+      `SELECT snapshot, rev, sort_at, id FROM records WHERE collection = ?${state}${keyset}${match.sql} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values);
     const page = rows.slice(0, size);
     const last = page.at(-1);
     return { items: page.map(row => parse<T>(row)), next: rows.length > size && last ? `${last.sort_at}|${last.id}` : null };
@@ -103,14 +113,26 @@ export function database(env: Env) {
   }
 
   /** Register search by state, project and date range, done by the database instead of in memory. */
-  async function find<T>(collection: string, filter: { states?: string[]; project?: string | null; from?: string | null; to?: string | null }) {
+  async function find<T>(collection: string, filter: { states?: string[]; project?: string | null; from?: string | null; to?: string | null; search?: string | null }) {
     const where = ['collection = ?'];
     const values: unknown[] = [collection];
     if (filter.states?.length) { where.push(`workflow_state IN (${marks(filter.states.length)})`); values.push(...filter.states); }
     if (filter.project) { where.push('project_scope = ?'); values.push(filter.project); }
     if (filter.from) { where.push('record_date >= ?'); values.push(filter.from); }
     if (filter.to) { where.push('record_date <= ?'); values.push(filter.to); }
-    return (await run<Row>(`SELECT snapshot, rev FROM records WHERE ${where.join(' AND ')} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values, ALL_LIMIT)).map(row => parse<T>(row));
+    const match = searchClause(filter.search);
+    return (await run<Row>(`SELECT snapshot, rev FROM records WHERE ${where.join(' AND ')}${match.sql} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values, ...match.values, ALL_LIMIT)).map(row => parse<T>(row));
+  }
+
+  async function total(collection: string) {
+    const [row] = await run<{ total: number }>('SELECT COUNT(*) AS total FROM records WHERE collection = ?', collection);
+    return Number(row?.total ?? 0);
+  }
+
+  async function issuedSince(collections: string[], since: string) {
+    const rows = await Promise.all(collections.map(collection =>
+      run<{ total: number }>("SELECT COUNT(*) AS total FROM records WHERE collection = ? AND workflow_state = 'issued' AND sort_at >= ?", collection, since)));
+    return rows.reduce((sum, [row]) => sum + Number(row?.total ?? 0), 0);
   }
 
   async function countByState(collection: string, states: string[]) {
@@ -166,6 +188,6 @@ export function database(env: Env) {
     }
   }
 
-  return { employeeChoices, get, list, all, query, find, countByState, recentIssued, issuedDocuments, commit, counts, ping, dump };
+  return { employeeChoices, total, issuedSince, get, list, all, query, find, countByState, recentIssued, issuedDocuments, commit, counts, ping, dump };
 }
 export type Database = ReturnType<typeof database>;

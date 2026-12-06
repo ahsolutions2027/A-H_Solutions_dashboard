@@ -1,8 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Download, Plus, Search, X } from 'lucide-react';
+import { ArrowUpRight, CircleCheck, Download, FileText, Plus, Search, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { documentStatus, nextOfferState, type OfferAction, type OfferState, type Staff } from '../shared/domain';
 import { canCreateModule, canReadModule, isDocumentModule, type ModuleKey, type ModuleRecord } from '../shared/modules';
+import { useSearch } from './useSearch';
+import { Empty, SkeletonTable } from './ui';
+import { downloadCsv, fetchAll, fileDate } from './csv';
 import { api, type PageResult } from './client';
 import { finishIssue, pdfBlob } from './pdfClient';
 import { ModuleForm, type ModuleOptions } from './ModuleForm';
@@ -35,6 +38,7 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
   const searchParams = [filters, states].filter(Boolean).join('&');
   const listPath = searchParams ? path + '?' + searchParams : path;
   const filterable = ['attendance', 'reports'].includes(module);
+  const searched = useSearch<ModuleRecord>(user, listPath, allowed ? search : '');
 
   useEffect(() => {
     if (!allowed || !filterable) return;
@@ -152,31 +156,34 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
   }
 
   const activeFilters = new URLSearchParams(filters);
-  const filtered = data.items.filter(record => {
+  const text = search.trim().toLowerCase();
+  const matchesText = (record: ModuleRecord) => [record.title, moduleStateLabels[record.state], ...config.columns.map(column => recordValue(record, column.key))]
+    .join(' ').toLowerCase().includes(text);
+  // The whole register is searched on the server; rows already on screen are also matched by status and column text.
+  const base = searched?.items
+    ? [...searched.items, ...data.items.filter(record => matchesText(record) && !searched.items!.some(found => found.id === record.id))]
+    : data.items.filter(matchesText);
+  const filtered = base.filter(record => {
     const date = 'date' in record.input ? record.input.date : '';
     return (!activeFilters.has('project') || record.projectId === activeFilters.get('project'))
       && (!activeFilters.has('from') || date >= activeFilters.get('from')!)
       && (!activeFilters.has('to') || date <= activeFilters.get('to')!)
-      && (!queue || queue.split(',').includes(record.state)) && [record.title, moduleStateLabels[record.state], ...config.columns.map(column => recordValue(record, column.key))]
-    .join(' ').toLowerCase().includes(search.trim().toLowerCase());
+      && (!queue || queue.split(',').includes(record.state));
   });
 
   if (!allowed) return <p className="error" role="status">Your role cannot access this register.</p>;
 
-  function exportReports() {
-    const cell = (value: string) => '"' + (/^[\s\uFEFF]*[=+\-@]/.test(value) ? "'" : '') + value.replaceAll('"', '""') + '"';
-    const rows = [['Activity', 'Date', 'Project', 'Completed', 'Status'],
-      ...filtered.map(item => [item.title, recordValue(item, 'date'), recordValue(item, 'project'), recordValue(item, 'completed'), moduleStateLabels[item.state]])];
-    const file = new Blob([rows.map(row => row.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    link.href = url; link.download = 'AH-field-reports.csv'; link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  async function exportAll() {
+    await mutate(async () => {
+      const items = await fetchAll<ModuleRecord>(user, listPath);
+      downloadCsv(`AH-${module}-${fileDate()}.csv`, [['Record', ...config.columns.map(column => column.label), 'Status'],
+        ...items.map(item => [item.title, ...config.columns.map(column => String(recordValue(item, column.key))), moduleStateLabels[item.state]])]);
+    });
   }
 
   return <>
     <div className="module-intro"><p>{config.description}</p><div className="actions">
-      {module === 'reports' && Boolean(filtered.length) && <button className="button" onClick={exportReports}><Download size={17}/> Export current view</button>}
+      {Boolean(data.items.length) && <button className="button" disabled={busy} onClick={() => void exportAll()}><Download size={17}/> Export all (CSV)</button>}
       {canCreateModule(module, staff.role) && <button className="button primary" disabled={busy} onClick={() => startForm('create')}><Plus size={17}/>{config.create}</button>}
     </div></div>
     {module === 'payslips' && <PayrollRun user={user} admin={staff.role === 'admin'} refresh={data}/>}
@@ -229,7 +236,7 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
 
     <section className="panel">
       <header className="panel-title"><h2>{config.title} register</h2><label className="search"><Search size={17}/><input
-        value={search} onChange={event => setSearch(event.target.value)} aria-label={'Search ' + config.title.toLowerCase()} placeholder="Search loaded records"/></label></header>
+        value={search} onChange={event => setSearch(event.target.value)} aria-label={'Search ' + config.title.toLowerCase()} placeholder="Search name, code or title"/></label></header>
       {queue && <div className="record-actions"><span>Showing records awaiting action</span><a className="text-link" href={'#' + module}>View all records</a></div>}
       {filterable && <form key={filters} className="record-actions" onSubmit={event => {
         event.preventDefault();
@@ -245,17 +252,22 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
         <button className="button" disabled={loading}>Apply filters</button>
         {filters && <button type="button" className="button" onClick={() => setFilters('')}>Clear filters</button>}
       </form>}
-      {loading ? <p className="empty" role="status">Loading register…</p> : <>
-        <div className="table-wrap"><table>
+      {loading ? <SkeletonTable columns={config.columns.length + 3}/> : <>
+        {filtered.length > 0 && <div className="table-wrap stack"><table>
           <thead><tr><th scope="col">Record</th>{config.columns.map(column => <th scope="col" key={column.key}>{column.label}</th>)}<th scope="col">Status</th><th scope="col">Action</th></tr></thead>
           <tbody>{filtered.map(record => <tr key={record.id} data-record-id={record.id}>
-            <td><strong>{record.title}</strong></td>
-            {config.columns.map(column => <td key={column.key}>{recordValue(record, column.key)}</td>)}
-            <td>{record.state === 'issued' ? <span className="status">{documentStatus(record)} · v{record.version ?? 1}</span> : statusBadge(record.state)}</td>
-            <td><button className="table-link" onClick={() => openRecord(record)}>Open record <ArrowUpRight size={14}/></button></td>
+            <td data-label="Record"><strong>{record.title}</strong></td>
+            {config.columns.map(column => <td key={column.key} data-label={column.label}>{recordValue(record, column.key)}</td>)}
+            <td data-label="Status">{record.state === 'issued' ? <span className="status">{documentStatus(record)} · v{record.version ?? 1}</span> : statusBadge(record.state)}</td>
+            <td data-label="Action"><button className="table-link" onClick={() => openRecord(record)}>Open record <ArrowUpRight size={14}/></button></td>
           </tr>)}</tbody>
-        </table></div>
-        {!filtered.length && <p className="empty">No records match this view.</p>}
+        </table></div>}
+        {!filtered.length && (search.trim()
+          ? <Empty icon={Search} title={`No records match “${search.trim()}”`} hint="Check the spelling, or search by name or code."><button className="button" onClick={() => setSearch('')}>Clear search</button></Empty>
+          : filters ? <Empty icon={Search} title="No records for these filters" hint="Try a wider date range or another project."><button className="button" onClick={() => setFilters('')}>Clear filters</button></Empty>
+            : queue ? <Empty icon={CircleCheck} title="Nothing is waiting here" hint="Everything in this queue has been dealt with."/>
+              : <Empty icon={FileText} title={`No ${config.title.toLowerCase()} yet`} hint={canCreateModule(module, staff.role) ? `Use “${config.create}” to add the first record.` : 'Records will appear here once they are added.'}/>)}
+        {searched?.more && <p className="empty">Showing the first matches. Type more to narrow them.</p>}
         {data.next && <button className="button more" disabled={busy} onClick={() => void loadMore()}>Load more</button>}
       </>}
     </section>

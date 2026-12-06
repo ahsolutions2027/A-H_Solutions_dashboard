@@ -1,10 +1,9 @@
 import { compensationSummary, formatMoney, type Employee } from '../shared/domain';
 
-// The existing employment language, with values from the approved snapshot.
-export function offerSections(employee: Employee) {
+/** The compensation paragraph is generated from the salary figures, so it can never disagree with the annexure. */
+export function compensationTerms(employee: Employee) {
   const pay = compensationSummary(employee.compensation);
   const isFixedSalary = employee.compensation.model === 'fixed';
-  const projectLabel = employee.project;
   const annualFixedCTC = pay.annualFixed;
   const grossMonthlyEarnings = pay.monthlyFixed;
   const baseSalary = employee.compensation.base;
@@ -13,9 +12,6 @@ export function offerSections(employee: Employee) {
   const targetCount = employee.compensation.model === 'target' ? employee.compensation.monthlyTarget : 0;
   const eightyPercentCount = pay.probationTarget;
   const fmtNum = formatMoney;
-  const formatLongDate = (date: string) => new Intl.DateTimeFormat('en-IN', {
-    dateStyle: 'long', timeZone: 'UTC',
-  }).format(new Date(date + 'T00:00:00Z'));
   const probationThresholdText =
     targetCount > 0
       ? ` (80% threshold: ${eightyPercentCount} of ${targetCount} monthly activations)`
@@ -26,11 +22,15 @@ export function offerSections(employee: Employee) {
   const compPara1 = isFixedSalary
     ? `The financial terms associated with your appointment under the On-Roll (Fixed Salary) model have been established as part of the offer extended to you. Your annual fixed CTC is INR ${fmtNum(annualFixedCTC)} per annum (INR ${fmtNum(grossMonthlyEarnings)} per month). This amount represents the annual compensation applicable to your position before deductions and other statutory adjustments.`
     : `The financial terms associated with your appointment under the Target-Based Compensation model have been established with an annual base salary of INR ${fmtNum(annualFixedCTC)} per annum (INR ${fmtNum(baseSalary)} per month), together with a performance-linked incentive of up to INR ${fmtNum(annualIncentive)} per annum (INR ${fmtNum(targetIncentive)} per month). During your 1-month probation period, the 80% target threshold rule applies${probationThresholdText}: achieving 80% target entitles full base salary without incentive; 100% target achievement${fullTargetCountText} gives full base salary plus full incentive; and below 80% results in proportional salary deduction. An incentive amount mentioned in this letter should not be interpreted as a guaranteed monthly payment.`;
+  return compPara1;
+}
 
+/** The original wording. Each {{tag}} is replaced with the employee's details when the letter is built. */
+export function offerDefaultSections(v: Record<string, string>) {
   return [
 [
-    `A&H Solutions is pleased to extend this formal offer of employment to you for the position of ${employee.title} (${employee.department}). We are excited to have you join our organization and become part of a team focused on delivering dependable solutions and creating meaningful value for our clients and stakeholders.`,
-    `Your appointment will take effect from ${formatLongDate(employee.joiningDate)}. You will be based at ${employee.location} and assigned to ${projectLabel}, reporting to ${employee.manager}, with your day-to-day responsibilities aligned with the requirements of your assigned position and the operational needs of the organization.`,
+    `A&H Solutions is pleased to extend this formal offer of employment to you for the position of ${v.jobTitle} (${v.department}). We are excited to have you join our organization and become part of a team focused on delivering dependable solutions and creating meaningful value for our clients and stakeholders.`,
+    `Your appointment will take effect from ${v.joiningDate}. You will be based at ${v.location} and assigned to ${v.project}, reporting to ${v.manager}, with your day-to-day responsibilities aligned with the requirements of your assigned position and the operational needs of the organization.`,
     'Your role carries an important responsibility towards the quality, reliability and timely completion of the work entrusted to you. You are expected to understand the objectives associated with your position, communicate effectively with the relevant team members and contribute consistently towards the work assigned to you.',
     'At A&H Solutions, we value accountability, professional conduct and responsible execution. Your association with the Company requires you to maintain appropriate standards while dealing with colleagues, customers, clients, business partners and information accessed during the course of your employment.',
     'The employment offered through this letter is subject to the terms described in the following sections of this document. These sections provide the applicable details concerning your compensation, role expectations, workplace responsibilities, confidentiality, conduct and other matters relevant to your employment.',
@@ -40,7 +40,7 @@ export function offerSections(employee: Employee) {
     'Successful continuation of your employment will depend upon satisfactory performance and adherence to the applicable terms and requirements of the Company. Any formal confirmation or further employment communication, where applicable, will be issued by A&H Solutions separately.',
   ],
 [
-    compPara1,
+    v.compensationTerms,
     "Your salary will be processed through the payroll mechanism maintained by A&H Solutions. Salary records, payroll calculations and applicable deductions will be maintained in accordance with the Company's payroll procedures and the statutory requirements applicable to your employment.",
     'Performance evaluation may take into account factors relevant to your assigned position, including achievement of defined objectives, quality of work, consistency, adherence to timelines and other measurable expectations communicated by the Company. Such evaluation may be used for applicable performance decisions and incentive determination.',
     "The responsibilities attached to your position may be reviewed periodically to ensure alignment with the Company's operational requirements. Where the nature of the business requires it, A&H Solutions may assign additional activities or responsibilities that are reasonably related to your role and professional capabilities.",

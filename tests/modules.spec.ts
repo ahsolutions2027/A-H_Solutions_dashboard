@@ -156,7 +156,8 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
   await expect(page.getByText('Role from Senior Operations Associate to Operations Lead', { exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Overview', exact: true }).click();
-  await page.getByRole('link', { name: 'Attendance corrections', exact: true }).click();
+  // The overview lists only queues with something waiting; open the empty correction queue directly.
+  await page.evaluate(() => { window.location.hash = '#attendance?states=correction'; });
   await expect(page.getByText('Showing records awaiting action', { exact: true })).toBeVisible();
   await expect(page.locator('[data-record-id="' + attendance.id + '"]')).toHaveCount(0);
   await page.getByRole('link', { name: 'View all records', exact: true }).click();

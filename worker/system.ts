@@ -4,6 +4,7 @@ import type { Offer, Staff } from '../shared/domain';
 import type { ModuleRecord } from '../shared/modules';
 import { repairPdf } from './archive';
 import { database } from './database';
+import { audit } from './offers';
 import type { Env } from './environment';
 import { HttpError, json } from './http';
 
@@ -24,6 +25,22 @@ export async function system(request: Request, env: Env, staff: Staff, operation
   if (operation === 'usage' && request.method === 'GET') {
     const counts = await db.counts();
     return json({ collections: counts, records: counts.reduce((sum, row) => sum + Number(row.total), 0), at: new Date().toISOString() });
+  }
+  if (operation === 'status' && request.method === 'GET') return json({ lastBackup: (await db.get<{ at: string; by: string }>('portalMeta', 'backup'))?.data ?? null });
+  if (operation === 'backup-done' && request.method === 'POST') {
+    // The browser calls this once a full backup file has been written, so the dashboard can remind you when one is overdue.
+    const previous = await db.get('portalMeta', 'backup');
+    const note = { at: new Date().toISOString(), by: staff.displayName };
+    await db.commit([{ collection: 'portalMeta', id: 'backup', data: note, ...(previous ? { updateTime: previous.updateTime } : {}) }, audit(staff, 'backup-downloaded', 'backup')]);
+    return json(note);
+  }
+  if (operation === 'audit' && request.method === 'GET') {
+    const page = await db.list<{ id: string; actor: string; action: string; recordId: string; at: string }>('portalAudit', url.searchParams.get('cursor'));
+    const names = new Map<string, string>();
+    await Promise.all([...new Set(page.items.map(item => item.actor))].map(async uid => {
+      names.set(uid, (await db.get<Staff>('portalStaff', uid))?.data.displayName ?? uid);
+    }));
+    return json({ items: page.items.map(item => ({ ...item, actor: names.get(item.actor) ?? item.actor })), next: page.next });
   }
   if (operation === 'backup' && request.method === 'GET') {
     // Raw records, 200 at a time. The browser stitches the pages into one file, so the heavy work happens there.

@@ -34,3 +34,20 @@ Nothing is public: the browser can only call the Worker, which checks the signed
 - Workers: 100,000 requests/day, 10 ms processing per request (typical use here is 1 to 5 ms; cold starts occasionally take more).
 - D1: 500 MB per database, 5 GB per account, 5 million rows read and 100,000 rows written per day. Each saved record writes a few rows because of its indexes.
 - R2: 10 GB storage and 1 million writes a month free (about 30,000 PDFs at 340 KB each), then $0.015 per GB-month.
+
+
+## Changing the wording of documents
+
+Administrators open **Document wording** in the sidebar. Choose the document (offer letter, agreements, experience certificate), edit, then:
+1. **Preview PDF** shows the result with sample details. Nothing is saved or issued.
+2. **Save draft** keeps unfinished work. It is not live.
+3. **Publish** makes it the wording for new and re-opened documents. Every publish is kept as a numbered version; **Load as draft** brings any older version (or the original wording) back, and publishing that rolls back.
+
+Documents already issued are never changed. Each new issued PDF records the wording version inside its file (`AH-WORDING:offer-3`). Salary, payout and payroll text is generated from the record and cannot be edited here. Template records are included in the full backup.
+
+## Everyday tools
+
+- **Search** in the Employees, Offer letters and every document register searches the whole register by name, code or title, not only the rows on screen.
+- **Export CSV** (Employees, and every register) downloads every record, not just the visible page. **Import CSV** on Employees adds many employees at once: download the template, fill it in, import. Existing employees are never overwritten and problem rows are listed and skipped.
+- **Activity log** (administrators) shows who did what and when.
+- The **System** panel reminds you when the last full backup is more than 30 days old.

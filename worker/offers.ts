@@ -4,6 +4,7 @@ import { HttpError } from './http';
 import { renderOffer } from '../documents/offerPdf';
 import { nextOfferState, type Offer, type OfferAction, type Staff } from '../shared/domain';
 import { database, WriteConflict } from './database';
+import { publishedTemplates } from './templates';
 import { supersedePrevious } from './documentVersions';
 import { isLocalDemo, serverPdf, type Env } from './environment';
 
@@ -22,7 +23,7 @@ export async function offerBytes(env: Env, req: Request, offer: Offer, draft: bo
     loadIssuanceSignature(env, draft),
     loadDocumentFonts(env, req.url, offer.template),
   ]);
-  return renderOffer(offer, logo, draft, signature, fonts);
+  return renderOffer(offer, logo, draft, signature, fonts, await publishedTemplates(database(env)));
 }
 
 export async function applyOfferAction(env: Env, req: Request, staff: Staff, id: string, action: OfferAction, uploaded?: UploadedPdf) {

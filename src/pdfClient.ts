@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import type { Offer, Staff } from '../shared/domain';
 import type { ModuleRecord } from '../shared/modules';
+import type { TemplateSet } from '../documents/templates';
 import { request } from './client';
 
 /**
@@ -18,20 +19,25 @@ async function asset(path: string) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function buildPdf(doc: PdfDocument, draft: boolean, signature?: Uint8Array): Promise<ArrayBuffer> {
+/** The published wording of every document. Never skipped: an official copy must always use the wording that is currently approved. */
+export async function publishedWording(user: User): Promise<TemplateSet> {
+  return (await request(user, '/templates/published')).json() as Promise<TemplateSet>;
+}
+
+export async function buildPdf(doc: PdfDocument, draft: boolean, signature?: Uint8Array, templates?: TemplateSet): Promise<ArrayBuffer> {
   const [{ documentLogoPath }, { documentFontPaths }] = await Promise.all([import('../documents/letterhead'), import('../documents/typefaces')]);
   const [logo, fonts] = await Promise.all([
     asset(documentLogoPath),
     doc.record.template?.endsWith('-v2') ? Promise.all(documentFontPaths.map(asset)) as Promise<[Uint8Array, Uint8Array]> : undefined,
   ]);
-  if (doc.kind === 'offers') return (await import('../documents/offerPdf')).renderOffer(doc.record, logo, draft, signature, fonts);
-  return (await import('../documents/operationsPdf')).renderOperationsPdf(doc.record, logo, draft, signature, fonts);
+  if (doc.kind === 'offers') return (await import('../documents/offerPdf')).renderOffer(doc.record, logo, draft, signature, fonts, templates);
+  return (await import('../documents/operationsPdf')).renderOperationsPdf(doc.record, logo, draft, signature, fonts, templates);
 }
 
 /** What the viewer shows: the stored official copy once issued, otherwise a draft built here (or by the server when it is able to). */
 export async function pdfBlob(user: User, staff: Staff, doc: PdfDocument): Promise<Blob> {
   if (doc.record.state === 'issued' || staff.pdfMode === 'server') return (await request(user, basePath(doc) + '/pdf')).blob();
-  return new Blob([await buildPdf(doc, true)], { type: 'application/pdf' });
+  return new Blob([await buildPdf(doc, true, undefined, await publishedWording(user))], { type: 'application/pdf' });
 }
 
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -42,7 +48,7 @@ const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), byte => 
  */
 export async function finishIssue<T extends Offer | ModuleRecord>(user: User, doc: PdfDocument): Promise<T> {
   const signature = new Uint8Array(await (await request(user, '/brand/signature')).arrayBuffer());
-  const bytes = await buildPdf(doc, false, signature);
+  const bytes = await buildPdf(doc, false, signature, await publishedWording(user));
   const checksum = hex(await crypto.subtle.digest('SHA-256', bytes));
   const response = await fetch('/api' + basePath(doc) + '/file', {
     method: 'POST',

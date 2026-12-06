@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { backupCollections, issuedCollections } from '../shared/system';
 import { api } from './client';
+import { shortDate } from './ui';
 
 type Usage = { collections: { collection: string; total: number }[]; records: number; at: string };
 type Problem = { id: string; title: string; issue: string };
@@ -12,6 +13,9 @@ export function SystemPanel({ user }: { user: User }) {
   const [status, setStatus] = useState('');
   const [problems, setProblems] = useState<Problem[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState<{ at: string; by: string } | null | undefined>(undefined);
+  useEffect(() => { void api<{ lastBackup: { at: string; by: string } | null }>(user, '/system/status').then(result => setLast(result.lastBackup)).catch(() => setLast(undefined)); }, [user]);
+  const age = last ? Math.floor((Date.now() - new Date(last.at).getTime()) / 86_400_000) : null;
 
   async function run(task: () => Promise<void>) {
     setBusy(true); setStatus('');
@@ -66,6 +70,7 @@ export function SystemPanel({ user }: { user: User }) {
     const link = document.createElement('a');
     link.href = url; link.download = `ah-dashboard-backup-${new Date().toISOString().slice(0, 10)}.json${compressed ? '.gz' : ''}`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setLast(await api<{ at: string; by: string }>(user, '/system/backup-done', {}));
     setStatus(`Backup downloaded: ${Object.values(data).reduce((sum, rows) => sum + rows.length, 0)} records. It contains personal and payroll data, so store it securely.`);
   });
 
@@ -77,6 +82,10 @@ export function SystemPanel({ user }: { user: User }) {
       {problems && problems.length > 0 && <button type="button" className="button" disabled={busy} onClick={() => void repair()}>Repair from backup copies</button>}
       <button type="button" className="button" disabled={busy} onClick={() => void backup()}>Download full backup</button>
     </div>
+    {last !== undefined && <p className={last === null || (age ?? 0) > 30 ? 'backup-note due' : 'backup-note'} role={last === null || (age ?? 0) > 30 ? 'alert' : undefined}>
+      {last === null ? 'No full backup has been downloaded yet. Download one now and keep it somewhere safe.'
+        : (age ?? 0) > 30 ? `The last full backup was ${age} days ago (${shortDate(last.at)}). Download a new one.`
+          : `Last full backup: ${shortDate(last.at)}, ${age === 0 ? 'today' : `${age} day${age === 1 ? '' : 's'} ago`}, by ${last.by}.`}</p>}
     {status && <p role="status">{status}</p>}
     {usage && <dl className="details">{usage.collections.map(row => <div key={row.collection}><dt>{row.collection.replace(/^portal_?/, '') || 'staff'}</dt><dd>{row.total}</dd></div>)}
       <div><dt>Total records</dt><dd>{usage.records}</dd></div></dl>}

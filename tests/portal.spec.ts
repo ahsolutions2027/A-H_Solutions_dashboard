@@ -21,7 +21,10 @@ test('HR submits an offer, admin archives the exact PDF, and a fresh HR session 
 
     await signIn(hr, 'hr', '#offers');
     await hr.getByRole('button', { name: 'New offer letter' }).click();
-    await hr.getByRole('combobox', { name: 'Employee', exact: true }).selectOption('DEMO-001');
+    const picker = hr.getByLabel('Employee', { exact: true });
+    await picker.fill('Amina');
+    await expect(hr.locator('#offer-employees option[value="Amina Dar · DEMO-001"]')).toHaveCount(1);
+    await picker.fill('Amina Dar · DEMO-001');
     await hr.getByRole('button', { name: 'Create draft' }).click();
     await expect(hr.getByRole('button', { name: 'Submit for approval' })).toBeEnabled();
     const submitResponse = hr.waitForResponse(response => response.url().endsWith('/action') && response.ok());
@@ -97,7 +100,7 @@ test('field staff see a restricted register on mobile', async ({ browser }) => {
     await expect(page.getByRole('button', { name: 'Add employee' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await page.getByRole('link', { name: 'Overview', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Operations overview' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^Good (morning|afternoon|evening)/ })).toBeVisible();
   } finally { await page.close(); }
 });
 
@@ -105,7 +108,7 @@ test('administrator can reach all twelve sections on a narrow screen', async ({ 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await signIn(page, 'admin');
   for (const [label, heading] of [
-    ['Overview', 'Operations overview'], ['Employees', 'Employees'], ['Projects', 'Projects'],
+    ['Overview', 'Good'], ['Employees', 'Employees'], ['Projects', 'Projects'],
     ['Offer letters', 'Offer letters'], ['Agreements', 'Agreements'], ['Payslips', 'Payslips'],
     ['Experience letters', 'Experience letters'], ['Government projects', 'Government projects'],
     ['Field credentials', 'Field credentials'], ['Daily attendance', 'Daily attendance'],
@@ -113,7 +116,7 @@ test('administrator can reach all twelve sections on a narrow screen', async ({ 
   ]) {
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await page.getByRole('link', { name: label, exact: true }).first().click();
-    await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: heading === 'Good' ? /^Good (morning|afternoon|evening)/ : heading, exact: heading !== 'Good' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   }
   await page.close();

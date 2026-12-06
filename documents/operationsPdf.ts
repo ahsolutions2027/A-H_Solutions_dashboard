@@ -1,13 +1,14 @@
 import { createDocument, documentAmount, documentFont, verifyDocumentText, type DocumentFonts } from './typefaces';
 import { type ModuleRecord } from '../shared/modules';
-import { getAgreementTemplate } from './agreementTerms';
+import { COMPANY_POLICY_POINTS, HR_COMPANY_POLICY_POINTS, IT_COMPANY_POLICY_POINTS, getAgreementTemplate } from './agreementTerms';
+import { sectionPairs, sectionText, type TemplateDoc, type TemplateOverrides, type TemplateSet } from './templates';
 import { formatLongDate } from './agreementFormat';
 import { drawLetterhead } from './letterhead';
 import { amountTable, details, footer, page as sheet, signatureBlockHeight, signatures, signatureSpacing } from './layout';
 
 type Block = { heading?: string; lines: string[] };
 
-function documentContent(record: ModuleRecord): { title: string; blocks: Block[] } {
+export function documentContent(record: ModuleRecord, overrides?: TemplateOverrides): { title: string; blocks: Block[] } {
   const employee = record.employee;
   if (!employee) throw new Error('Document is missing its approved employee snapshot.');
   const blocks: Block[] = [];
@@ -28,7 +29,13 @@ function documentContent(record: ModuleRecord): { title: string; blocks: Block[]
     blocks.push({ heading: input.position, lines: [terms.openingParagraph] });
     for (const clause of terms.page1Clauses) blocks.push({ heading: clause.title, lines: [clause.body] });
     blocks.push({ heading: terms.payoutProcessTitle, lines: terms.payoutProcessParagraphs });
-    for (const rule of terms.companyPolicyPoints) blocks.push({ heading: rule.heading, lines: [rule.text] });
+    const values = { employeeName: employee.name, employeeCode: employee.code, position: input.position, project: record.projectTitle ?? employee.project,
+      joiningDate: formatLongDate(employee.joiningDate), issueDate: formatLongDate(input.date) };
+    const policy = terms.companyPolicyPoints === HR_COMPANY_POLICY_POINTS ? 'agreement.policy.hr'
+      : terms.companyPolicyPoints === IT_COMPANY_POLICY_POINTS ? 'agreement.policy.it' : 'agreement.policy.general';
+    if (terms.companyPolicyPoints !== COMPANY_POLICY_POINTS && policy === 'agreement.policy.general') throw new Error('Unknown company policy list.');
+    for (const rule of sectionPairs(policy, overrides, values)) blocks.push({ heading: rule.heading, lines: [rule.text] });
+    for (const clause of sectionPairs('agreement.extra', overrides, values)) blocks.push({ heading: clause.heading, lines: [clause.text] });
     blocks.push({ heading: 'Acceptance', lines: [terms.acknowledgementParagraph] });
     return { title: government ? 'Government Executive Agreement' : 'Employment Agreement', blocks };
   }
@@ -37,22 +44,21 @@ function documentContent(record: ModuleRecord): { title: string; blocks: Block[]
   const input = (record as ModuleRecord<'experience'>).input;
   blocks.push({
     heading: 'To whom it may concern',
-    lines: [
-      `This confirms that ${employee.name} worked with A&H Solutions as ${employee.title} in ${employee.department} from ${formatLongDate(employee.joiningDate)} to ${formatLongDate(input.endDate)}.`,
-      ...(input.notes ? [input.notes] : []),
-      'This certificate is issued from the employment details recorded and approved by A&H Solutions.',
-    ],
+    lines: sectionText('experience.body', overrides, { employeeName: employee.name, employeeCode: employee.code, jobTitle: employee.title,
+      department: employee.department, joiningDate: formatLongDate(employee.joiningDate), endDate: formatLongDate(input.endDate), notes: input.notes ?? '' }),
   });
   return { title: 'Experience & Relieving Certificate', blocks };
 }
 
-export function renderOperationsPdf(record: ModuleRecord, logo: Uint8Array, draft: boolean, signature?: Uint8Array, fonts?: DocumentFonts): ArrayBuffer {
-  const content = documentContent(record);
+export function renderOperationsPdf(record: ModuleRecord, logo: Uint8Array, draft: boolean, signature?: Uint8Array, fonts?: DocumentFonts, templates?: TemplateSet): ArrayBuffer {
+  const doc: TemplateDoc = record.module === 'agreements' ? 'agreement' : 'experience';
+  const content = documentContent(record, templates?.overrides[doc]);
   const pdf = createDocument(fonts);
   // Lets the server confirm a browser-built file belongs to exactly this record.
-  pdf.setProperties({ keywords: `AH-STAMP:${record.id}:${record.template ?? ''}` });
+  pdf.setProperties({ keywords: `AH-STAMP:${record.id}:${record.template ?? ''}${record.module === 'payslips' ? '' : ` AH-WORDING:${doc}-${templates?.versions[doc] ?? 0}`}` });
   verifyDocumentText(pdf, [record.employee?.name, record.employee?.title, record.employee?.department, record.projectTitle,
-    ...(Object.values(record.input).filter((value): value is string => typeof value === 'string'))]);
+    ...(Object.values(record.input).filter((value): value is string => typeof value === 'string')),
+    ...Object.values(templates?.overrides[doc] ?? {}).flat()]);
   const left = 19, right = 191;
   const isAgreement = record.module === 'agreements';
   const lineHeight = isAgreement ? 4.35 : 5;
