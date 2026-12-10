@@ -6,10 +6,10 @@ import { loadIssuanceSignature } from './documentBrand';
 import { applyOfferAction, audit, offerBytes, offersCollection } from './offers';
 import { authenticate } from './staff';
 import { staffAccess } from './staffAccess';
-import { canReadModule, documentModules, type ModuleKey, type ModuleRecord } from '../shared/modules';
+import { canReadModule, documentModules, isFieldLeader, type ModuleKey, type ModuleRecord } from '../shared/modules';
 
 import { body, HttpError, json, noCache } from './http';
-import { moduleApi } from './modules';
+import { moduleApi, visibleProjects } from './modules';
 import { reviseDocument } from './documentVersions';
 import { UnsupportedDocumentText } from '../documents/typefaces';
 import { payrollRun } from './payrollRuns';
@@ -17,6 +17,14 @@ import { employeeCollection, employeeProfile, employmentEntry } from './employee
 import { health, system } from './system';
 import { templates } from './templates';
 import { blockIfSoon, heldSections } from './features';
+
+function createOfferDraft(employee: Employee, letterDate: string, createdBy: string): Offer {
+  const now = new Date().toISOString();
+  return {
+    id: crypto.randomUUID(), employee, letterDate, state: 'draft',
+    template: 'offer-v2', createdBy, createdAt: now, updatedAt: now,
+  };
+}
 
 async function api(request: Request, env: Env) {
   const url = new URL(request.url);
@@ -27,7 +35,7 @@ async function api(request: Request, env: Env) {
   if (systemRoute) return system(request, env, staff, systemRoute[1] ?? '');
   const templateRoute = url.pathname.match(/^\/api\/templates(?:\/(.*))?$/);
   if (templateRoute) return templates(request, env, staff, (templateRoute[1] ?? '').split('/').filter(Boolean));
-  if (url.pathname === '/api/session' && request.method === 'GET') return json({ ...staff, pdfMode: serverPdf(env) ? 'server' : 'browser' });
+  if (url.pathname === '/api/session' && request.method === 'GET') return json({ ...staff, heldSections: heldSections(env), pdfMode: serverPdf(env) ? 'server' : 'browser' });
   const staffRoute = url.pathname.match(/^\/api\/staff-access(?:\/([^/]+))?$/);
   if (staffRoute) return staffAccess(request, env, staff, staffRoute[1]);
   if (url.pathname === '/api/brand/signature' && request.method === 'GET') {
@@ -41,7 +49,7 @@ async function api(request: Request, env: Env) {
     const queues: { module: ModuleKey; title: string; states: string[] }[] = [
       { module: 'attendance', title: 'Attendance corrections', states: ['correction'] },
       { module: 'payslips', title: 'Payslips awaiting action', states: ['review', 'approved', 'issuing'] },
-      { module: 'reports', title: 'Field reports awaiting review', states: ['submitted'] },
+      { module: 'reports', title: 'Jio Fiber & GPay Reports awaiting review', states: ['submitted'] },
       { module: 'performance', title: 'Performance reviews pending', states: ['submitted'] },
       { module: 'agreements', title: 'Agreements awaiting action', states: ['review', 'approved', 'issuing'] },
       { module: 'experience', title: 'Experience letters awaiting action', states: ['review', 'approved', 'issuing'] },
@@ -52,6 +60,17 @@ async function api(request: Request, env: Env) {
     return json(await Promise.all(visible.map(async queue => ({
       module: queue.module, title: queue.title, states: queue.states, count: await db.countByState('portal_' + queue.module, queue.states),
     }))));
+  }
+
+  if (url.pathname === '/api/today-operations' && request.method === 'GET') {
+    const held = heldSections(env);
+    const attendance = !held.includes('attendance') && canReadModule('attendance', staff.role, staff.uid);
+    const reports = !held.includes('reports') && canReadModule('reports', staff.role, staff.uid);
+    const db = database(env);
+    const date = businessDate();
+    const scope = staff.role === 'field' ? await visibleProjects(db, staff) : null;
+    const data = await db.todayOperations(date, scope, isFieldLeader(staff) ? undefined : staff.territories, attendance, reports);
+    return json({ ...data, date, attendance, reports });
   }
 
   if (url.pathname === '/api/overview' && request.method === 'GET') {
@@ -98,16 +117,39 @@ async function api(request: Request, env: Env) {
   if (profile) return employeeProfile(request, env, staff, profile[1]);
 
   if (url.pathname === '/api/employees') {
-    if (request.method === 'GET') return json(await db.list<Employee>(employeeCollection, url.searchParams.get('cursor'), { search: url.searchParams.get('q') }));
+    if (request.method === 'GET') return json(await db.list<Employee>(employeeCollection, url.searchParams.get('cursor'), {
+      search: url.searchParams.get('q'),
+      employeeFilters: { model: url.searchParams.get('model'), status: url.searchParams.get('status') },
+    }));
     if (request.method === 'POST') {
-      const fields = employeeSchema.parse(await body(request));
+      const { offerLetterDate, ...fields } = employeeSchema.extend({
+        offerLetterDate: offerDraftSchema.shape.letterDate.optional(),
+      }).parse(await body(request));
       const id = fields.code.toUpperCase();
-      const { projectId: _projectId, ...profileFields } = fields;
-      const employee = { ...profileFields, code: id, id, revision: crypto.randomUUID() };
+      const { projectId, ...profileFields } = fields;
+      let employee: Employee = { ...profileFields, code: id, id, revision: crypto.randomUUID() };
+      const assignments = [];
+      if (projectId) {
+        if (staff.role !== 'admin') throw new HttpError(403, 'Only administrators can assign employees.');
+        const project = await db.get<ModuleRecord<'projects'>>('portal_projects', projectId);
+        if (!project || heldSections(env).includes('projects')) throw new HttpError(404, 'Project was not found.');
+        employee = { ...employee, projectId, project: project.data.title };
+        const entryId = crypto.randomUUID();
+        assignments.push({ collection: 'portalAssignments', id: entryId, data: {
+          id: entryId, employeeId: id, employeeName: employee.name, projectId, projectTitle: employee.project,
+          previousProjectId: null, assignedAt: new Date().toISOString(), assignedBy: staff.uid,
+        } }, audit(staff, 'assign-employee', id));
+      }
+      const offer = employee.status === 'Active' && !heldSections(env).includes('offers')
+        ? createOfferDraft(employee, offerLetterDate ?? businessDate(), staff.uid) : null;
       try {
-        await db.commit([{ collection: employeeCollection, id, data: employee }, employmentEntry(staff, employee), audit(staff, 'add-employee', id)]);
+        await db.commit([
+          { collection: employeeCollection, id, data: employee }, employmentEntry(staff, employee),
+          audit(staff, 'add-employee', id), ...assignments,
+          ...(offer ? [{ collection: offersCollection, id: offer.id, data: offer }, audit(staff, 'draft-offer', offer.id)] : []),
+        ]);
       } catch (error) {
-        if (error instanceof WriteConflict) throw new HttpError(409, `Employee code ${id} is already in use. Choose a different code.`);
+        if (error instanceof WriteConflict) throw new HttpError(409, `Employee ID ${id} is already in use. Choose a different ID.`);
         throw error;
       }
       return json(employee, 201);
@@ -136,13 +178,8 @@ async function api(request: Request, env: Env) {
       const employee = await db.get<Employee>(employeeCollection, draft.employeeId);
       if (!employee) throw new HttpError(404, 'Employee was not found.');
       if (employee.data.status !== 'Active') throw new HttpError(409, 'This employee is not active.');
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      const offer: Offer = {
-        id, employee: employee.data, letterDate: draft.letterDate, state: 'draft',
-        template: 'offer-v2', createdBy: staff.uid, createdAt: now, updatedAt: now,
-      };
-      await db.commit([{ collection: offersCollection, id, data: offer }, audit(staff, 'draft-offer', id)]);
+      const offer = createOfferDraft(employee.data, draft.letterDate, staff.uid);
+      await db.commit([{ collection: offersCollection, id: offer.id, data: offer }, audit(staff, 'draft-offer', offer.id)]);
       return json(offer, 201);
     }
   }

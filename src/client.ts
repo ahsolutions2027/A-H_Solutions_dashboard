@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, type User } from 'firebase/auth';
 
 const emulator = import.meta.env.DEV && import.meta.env.VITE_AUTH_EMULATOR;
+export const usesLocalAuth = Boolean(emulator);
 const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
 const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
 export const auth = projectId && apiKey ? getAuth(initializeApp({

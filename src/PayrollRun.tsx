@@ -26,14 +26,18 @@ export function PayrollRun({ user, admin, refresh }: { user: User; admin: boolea
     finally { setBusy(false); }
   }
 
-  return <section className="panel">
-    <header className="panel-title"><h2>Payroll period</h2></header>
-    <div className="record-actions">
-      <label>Pay month<input type="month" value={period} onChange={event => setPeriod(event.target.value)} disabled={busy}/></label>
+  return <section className="panel payroll-period" aria-labelledby="payroll-period-title">
+    <div className="payroll-period-controls">
+      <div className="payroll-period-picker"><h2 id="payroll-period-title">Payroll period</h2>
+      <input aria-label="Payroll period month" type="month" value={period} onChange={event => setPeriod(event.target.value)} disabled={busy}/></div>
       {run?.period === period && <>
-        <span className="status">{run.state === 'locked' ? 'Locked' : 'Open'}</span>
-        <span>{run.count} payslips · {run.pending} awaiting approval · ₹{formatMoney(run.net)} net</span>
-        {admin && run.state === 'open' && <button type="button" className="button primary" disabled={busy || !run.count || Boolean(run.pending)} onClick={() => void lock()}>Lock payroll period</button>}
+        <dl className="payroll-period-summary">
+          <div><dt>Payslips</dt><dd>{run.count}</dd></div>
+          <div><dt>Awaiting approval</dt><dd>{run.pending}</dd></div>
+          <div><dt>Net pay</dt><dd>₹{formatMoney(run.net)}</dd></div>
+        </dl>
+        <div className="payroll-period-state"><span className="status">{run.state === 'locked' ? 'Locked' : 'Open'}</span>
+        {admin && run.state === 'open' && run.count > 0 && <button type="button" className="button" disabled={busy || Boolean(run.pending)} onClick={() => void lock()}>Lock payroll period</button>}</div>
       </>}
     </div>
     {error && <p className="error" role="alert">{error}</p>}

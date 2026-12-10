@@ -7,6 +7,7 @@ export function drawLetterhead(pdf: jsPDF, logo: Uint8Array, details: {
   department: string;
   reference: string;
   draft: boolean;
+  draftLabel?: string;
 }) {
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
@@ -35,7 +36,7 @@ export function drawLetterhead(pdf: jsPDF, logo: Uint8Array, details: {
   pdf.text(reference, right, 22.4, { align: 'right', lineHeightFactor: 1.1 });
   if (details.draft) {
     pdf.setFont(documentFont(pdf), 'bold').setFontSize(8).setTextColor('#985028');
-    pdf.text('DRAFT', right, 29, { align: 'right' });
+    pdf.text(details.draftLabel ?? 'DRAFT', right, 29, { align: 'right' });
   }
 
   pdf.setDrawColor('#b18423').setLineWidth(0.55).line(margin, 32.5, right, 32.5);

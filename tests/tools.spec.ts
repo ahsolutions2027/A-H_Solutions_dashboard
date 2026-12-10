@@ -27,7 +27,7 @@ test('search covers the whole register, the activity log is admin-only, and back
 test('employees can be exported and imported from a spreadsheet', async ({ page }) => {
   await page.goto('/#employees');
   await page.getByLabel('Work email').fill('hr@example.test');
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('button', { name: 'Export CSV' })).toBeVisible();
   const download = page.waitForEvent('download');
@@ -45,7 +45,7 @@ test('employees can be exported and imported from a spreadsheet', async ({ page 
   await expect(page.getByText('1 with problems')).toBeVisible();
   await page.getByRole('button', { name: 'Add 2 employees' }).click();
   await expect(page.getByText('1 employee added.')).toBeVisible();
-  await expect(page.getByText('Employee code DEMO-001 is already in use')).toBeVisible();
+  await expect(page.getByText('Employee ID DEMO-001 is already in use')).toBeVisible();
   await page.getByLabel('Search employees').fill('Imported ' + code);
-  await expect(page.getByRole('button', { name: 'Imported ' + code })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Imported ' + code, exact: true })).toBeVisible();
 });

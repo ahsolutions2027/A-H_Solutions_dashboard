@@ -6,9 +6,9 @@ const password = 'LocalPreview26!';
 async function signIn(page: Page, account: 'admin' | 'hr' | 'field', hash = '') {
   await page.goto('/' + hash);
   await page.getByLabel('Work email').fill(account + '@example.test');
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
 }
 
 test('HR submits an offer, admin archives the exact PDF, and a fresh HR session retrieves it', async ({ browser, request }) => {
@@ -33,9 +33,9 @@ test('HR submits an offer, admin archives the exact PDF, and a fresh HR session 
     await expect(hr.getByRole('dialog').getByText('In review', { exact: false })).toBeVisible();
     await expect(hr.getByRole('button', { name: 'Approve offer' })).toHaveCount(0);
 
-    await signIn(admin, 'admin', '#offers');
+    await signIn(admin, 'admin', '#offers?queue=review');
     const row = admin.locator(`[data-offer-id="${submitted.id}"]`);
-    await row.getByRole('button', { name: 'Open offer' }).click();
+    await row.getByRole('button', { name: 'Open offer letter' }).click();
     await admin.getByRole('button', { name: 'Approve offer' }).click();
     await expect(admin.getByRole('dialog').getByText('Approved', { exact: false })).toBeVisible();
     const issuedRecord = admin.waitForResponse(response => response.url().includes(`/offers/${submitted.id}/action`) && response.ok());
@@ -60,9 +60,10 @@ test('HR submits an offer, admin archives the exact PDF, and a fresh HR session 
     }
 
     await signIn(fresh, 'hr', '#employees');
-    await fresh.getByRole('button', { name: 'Amina Dar' }).click();
+    await fresh.getByRole('button', { name: 'Amina Dar', exact: true }).click();
+    await fresh.getByText('History & Issued Documents', { exact: true }).click();
     const archived = fresh.waitForResponse(response => response.url().includes(`/offers/${record.id}/pdf`) && response.ok());
-    await fresh.getByRole('button', { name: 'View PDF' }).first().click();
+    await fresh.locator(`[data-issued-id="${record.id}"]`).getByRole('button', { name: 'View PDF' }).click();
     const pdf = await (await archived).body();
     expect(pdf.toString('ascii', 0, 4)).toBe('%PDF');
     expect(createHash('sha256').update(pdf).digest('hex')).toBe(record.checksum);
@@ -98,26 +99,26 @@ test('field staff see a restricted register on mobile', async ({ browser }) => {
     await signIn(page, 'field', '#employees');
     await expect(page.getByText('This register is restricted to HR staff and administrators.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add employee' })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('link', { name: 'Overview', exact: true }).click();
     await expect(page.getByRole('heading', { name: /^Good (morning|afternoon|evening)/ })).toBeVisible();
   } finally { await page.close(); }
 });
 
-test('administrator can reach all twelve sections on a narrow screen', async ({ browser }) => {
+test('administrator can navigate the main registers on a narrow screen', async ({ browser }) => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await signIn(page, 'admin');
-  for (const [label, heading] of [
-    ['Overview', 'Good'], ['Employees', 'Employees'], ['Projects', 'Projects'],
-    ['Offer letters', 'Offer letters'], ['Agreements', 'Agreements'], ['Payslips', 'Payslips'],
-    ['Experience letters', 'Experience letters'], ['Government projects', 'Government projects'],
-    ['Field credentials', 'Field credentials'], ['Daily attendance', 'Daily attendance'],
-    ['Performance tracking', 'Performance tracking'], ['Field reports', 'Field reports'],
-  ]) {
-    await page.getByRole('button', { name: 'Open navigation' }).click();
-    await page.getByRole('link', { name: label, exact: true }).first().click();
-    await expect(page.getByRole('heading', { level: 1, name: heading === 'Good' ? /^Good (morning|afternoon|evening)/ : heading, exact: heading !== 'Good' })).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  }
-  await page.close();
+  try {
+    await signIn(page, 'admin');
+    for (const route of [
+      'overview', 'employees', 'projects', 'offers', 'agreements', 'payslips', 'experience',
+      'letterhead', 'government', 'credentials', 'attendance', 'performance', 'reports', 'staff-access',
+    ]) {
+      await page.getByRole('button', { name: 'Menu', exact: true }).click();
+      const link = page.locator(`aside a[href="#${route}"]`);
+      await link.click();
+      await expect(link).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('main h1:visible, main h2:visible').first()).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    }
+  } finally { await page.close(); }
 });

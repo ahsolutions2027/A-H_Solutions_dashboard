@@ -4,13 +4,15 @@ import type { jsPDF } from 'jspdf';
 export const page = { left: 19, right: 191, width: 172, bottom: 265 };
 export const color = { navy: '#102437', ink: '#263646', muted: '#43566a', line: '#dadddf', wash: '#f2f5f7', gold: '#b18423' };
 
-export function footer(pdf: jsPDF) {
+export function footer(pdf: jsPDF, options: { singleRegistration?: boolean; contactDetails?: boolean } = {}) {
   const count = pdf.getNumberOfPages();
   for (let index = 1; index <= count; index++) {
     pdf.setPage(index);
     pdf.setDrawColor(color.gold).setLineWidth(.25).line(page.left, 276, page.right, 276);
     pdf.setFont(documentFont(pdf), 'normal').setFontSize(8).setTextColor(color.muted);
-    pdf.text('A&H Solutions  |  Srinagar  |  UDYAM-JK-21-0058875', page.left, 282);
+    const registration = options.singleRegistration && index !== 1 ? '' : '  |  UDYAM-JK-21-0058875';
+    const companyDetails = options.contactDetails ? '+91 9103547706  |  hr@ahsolutions.in  |  ahsolutions.in' : 'A&H Solutions  |  Srinagar';
+    pdf.text(companyDetails + registration, page.left, 282);
     pdf.text(`Page ${index} of ${count}`, page.right, 282, { align: 'right' });
   }
 }

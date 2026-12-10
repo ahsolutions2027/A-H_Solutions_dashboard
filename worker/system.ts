@@ -4,6 +4,7 @@ import type { Offer, Staff } from '../shared/domain';
 import type { ModuleRecord } from '../shared/modules';
 import { repairPdf } from './archive';
 import { database } from './database';
+import { heldSections } from './features';
 import { audit } from './offers';
 import type { Env } from './environment';
 import { HttpError, json } from './http';
@@ -14,7 +15,7 @@ function ensure(condition: boolean, status: number, message: string): asserts co
 export async function health(env: Env) {
   const check = async (task: () => Promise<unknown>) => { try { await task(); return true; } catch { return false; } };
   const [database_, storage] = await Promise.all([check(() => database(env).ping()), check(() => env.DOCUMENTS.head('health-check'))]);
-  return json({ ok: database_ && storage, database: database_, storage, at: new Date().toISOString() }, database_ && storage ? 200 : 503);
+  return json({ ok: database_ && storage, database: database_, storage, heldSections: heldSections(env), at: new Date().toISOString() }, database_ && storage ? 200 : 503);
 }
 
 /** Administrator tools: usage numbers, a paged backup, and a checker for the PDF archive. */

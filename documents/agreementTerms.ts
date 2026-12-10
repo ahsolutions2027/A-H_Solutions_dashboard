@@ -297,23 +297,18 @@ export function resolveFixedSalaryBreakdown(
     typeof agreement.hraAmount === 'number' ||
     typeof agreement.specialAllowance === 'number';
 
-  const basicSalary = hasExplicitSplit
-    ? Math.max(0, Math.round(Number(agreement.basicSalary) || 0))
-    : Math.max(0, Math.round(Number(agreement.salaryAmount) || 7000));
-  const hraAmount = hasExplicitSplit
-    ? Math.max(0, Math.round(Number(agreement.hraAmount) || 0))
-    : 0;
-  const specialAllowance = hasExplicitSplit
-    ? Math.max(0, Math.round(Number(agreement.specialAllowance) || 0))
-    : 0;
-  const totalMonthlySalary = basicSalary + hraAmount + specialAllowance;
+  const toPaise = (amount: number) => Math.max(0, Math.round(amount * 100));
+  const basic = toPaise(hasExplicitSplit ? Number(agreement.basicSalary) || 0 : Number(agreement.salaryAmount) || 7000);
+  const housing = toPaise(Number(agreement.hraAmount) || 0);
+  const special = toPaise(Number(agreement.specialAllowance) || 0);
+  const total = basic + housing + special;
 
   return {
-    basicSalary,
-    hraAmount,
-    specialAllowance,
-    totalMonthlySalary,
-    annualizedSalary: totalMonthlySalary * 12,
+    basicSalary: basic / 100,
+    hraAmount: housing / 100,
+    specialAllowance: special / 100,
+    totalMonthlySalary: total / 100,
+    annualizedSalary: total * 12 / 100,
     pfApplicable: Boolean(agreement.pfApplicable),
     designation: agreement.designation?.trim() || 'Software Engineer',
     department: agreement.department?.trim() || 'IT',
@@ -442,11 +437,11 @@ export function resolveAgreementMultiplierMetrics(
   );
   const achievedPerformance =
     typeof agreement.achievedPerformance === 'number' &&
-    agreement.achievedPerformance > 0
+    agreement.achievedPerformance >= 0
       ? Math.round(agreement.achievedPerformance)
       : undefined;
 
-  const calculatedPayoutAmount = achievedPerformance
+  const calculatedPayoutAmount = achievedPerformance !== undefined
     ? computeScaledMultiplierPayout(
         achievedPerformance,
         baselineGrossProfit,
@@ -475,7 +470,7 @@ export function resolveAgreementMultiplierMetrics(
     fallbackProfitPercent,
     targetPayoutAmount,
     fallbackSalaryAmount,
-    ...(achievedPerformance ? { achievedPerformance } : {}),
+    ...(achievedPerformance !== undefined ? { achievedPerformance } : {}),
     calculatedPayoutAmount,
     midpointSalesAmount,
     midpointPayoutAmount,
@@ -524,7 +519,7 @@ export function formatSalarySummary(agreement: Agreement): string {
   if (agreement.agreementCategory !== 'government') {
     const metrics = resolveAgreementMultiplierMetrics(agreement);
     if (amt > 0) {
-      return `${formatINR(metrics.calculatedPayoutAmount)} at ${metrics.achievedPerformance ? formatINR(metrics.achievedPerformance) : metrics.multiplierLabel} Target${metrics.fallbackSalaryAmount > 0 ? ` (Fallback: ${formatINR(metrics.fallbackSalaryAmount)})` : ''}`;
+      return `${formatINR(metrics.calculatedPayoutAmount)} at ${metrics.achievedPerformance !== undefined ? formatINR(metrics.achievedPerformance) : metrics.multiplierLabel} Target${metrics.fallbackSalaryAmount > 0 ? ` (Fallback: ${formatINR(metrics.fallbackSalaryAmount)})` : ''}`;
     }
   }
   if (amt > 0) {
@@ -569,7 +564,8 @@ export function formatProfitShareSummary(agreement: Agreement): string {
 }
 
 export function getAgreementTemplate(
-  agreement: Agreement
+  agreement: Agreement,
+  wordingValue: (tag: string, value: string) => string = (_tag, value) => value,
 ): AgreementTemplateContent {
   const projectLabel =
     agreement.projectName ||
@@ -580,6 +576,9 @@ export function getAgreementTemplate(
   const issuedFormatted = formatLongDate(agreement.issueDate);
   const salaryText = formatSalarySummary(agreement);
   const pct = Number(agreement.profitSharePercent) || 0;
+  const notes = agreement.salaryNotes?.trim();
+  const additionalNotes = notes ? ` Additional Notes: ${notes}${/[.!?]$/.test(notes) ? '' : '.'}` : '';
+
 
   if (agreement.agreementCategory === 'government') {
     const baseSalaryClause =
@@ -591,11 +590,11 @@ export function getAgreementTemplate(
       documentHeadingLeft: 'GOVERNMENT PROJECTS',
       documentHeadingRight: 'EXECUTIVE AGREEMENT',
       documentSubtitle: `${projectLabel.toUpperCase()} — ${agreement.agreementRole.toUpperCase()}`,
-      openingParagraph: `This Executive Agreement ("Agreement") is executed on ${issuedFormatted} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${agreement.employeeName} (Employee ID: ${agreement.employeeId}), effective from ${joinedFormatted}, governing appointment as ${agreement.agreementRole} across ${projectLabel}.`,
+      openingParagraph: `This Executive Agreement ("Agreement") is executed on ${wordingValue('issueDate', issuedFormatted)} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${wordingValue('employeeName', agreement.employeeName)} (Employee ID: ${wordingValue('employeeCode', agreement.employeeId)}), effective from ${wordingValue('joiningDate', joinedFormatted)}, governing appointment as ${wordingValue('position', agreement.agreementRole)} across ${wordingValue('project', projectLabel)}.`,
       page1Clauses: [
         {
           title: '1. Terms, Fixed 35% Net Profit Share & NO Probation Period',
-          body: `You are entitled to a fixed 35% Net Profit Share across all Government Projects handled by A&H Solutions${baseSalaryClause}, calculated strictly after deducting direct project expenses, project staff/field salaries, vendor outlays, internal Company administrative costs, and statutory deductions. This engagement carries NO probation period—there is no probation lock-in, no probation salary deduction, and no probation-based termination clause.`,
+          body: `You are entitled to a fixed 35% Net Profit Share across all Government Projects handled by A&H Solutions${wordingValue('governmentRetainerTerms', baseSalaryClause)}, calculated strictly after deducting direct project expenses, project staff/field salaries, vendor outlays, internal Company administrative costs, and statutory deductions. This engagement carries NO probation period—there is no probation lock-in, no probation salary deduction, and no probation-based termination clause.`,
         },
         {
           title: '2. Core Leadership & Operational Responsibilities',
@@ -607,9 +606,9 @@ export function getAgreementTemplate(
       payoutProcessTitle: 'Net Profit Calculation & Payout Process (Fixed 35%)',
       payoutProcessParagraphs: [
         `1. Project Revenue & Cost Accounting: Upon receipt of verified Government Project billing/milestone payments, A&H Solutions prepares a transparent Project Statement deducting: (i) direct project execution & material/vendor expenses, (ii) assigned staff & field team salaries/incentives, (iii) internal Company administrative/operational costs, and (iv) applicable statutory taxes or recoveries.`,
-        `2. Fixed 35% Share Disbursement: Thirty-five percent (35%) of the resulting verified Net Project Profit is credited to ${agreement.employeeName} per approved project/monthly settlement cycle${agreement.salaryAmount > 0 ? ` (in addition to ${formatINR(agreement.salaryAmount)}/month base retainer)` : ''}, subject to standard TDS/statutory compliance.`,
+        `2. Fixed 35% Share Disbursement: Thirty-five percent (35%) of the resulting verified Net Project Profit is credited to ${wordingValue('employeeName', agreement.employeeName)} per approved project/monthly settlement cycle${wordingValue('governmentRetainerNote', agreement.salaryAmount > 0 ? ` (in addition to ${formatINR(agreement.salaryAmount)}/month base retainer)` : '')}, subject to standard TDS/statutory compliance.`,
       ],
-      acknowledgementParagraph: `By signing below, I, ${agreement.employeeName}, confirm that I have read, understood, and voluntarily accept all terms of this Government Projects Executive Agreement—including the Fixed 35% Net Profit Share across all Government Projects, NO probation period, leadership responsibilities, and the A&H Solutions Company Policy.`,
+      acknowledgementParagraph: `By signing below, I, ${wordingValue('employeeName', agreement.employeeName)}, confirm that I have read, understood, and voluntarily accept all terms of this Government Projects Executive Agreement—including the Fixed 35% Net Profit Share across all Government Projects, NO probation period, leadership responsibilities, and the A&H Solutions Company Policy.`,
       compensationSummaryLabel: salaryText,
       profitShareSummaryLabel: 'Fixed 35% Net Profit Share (No Probation)',
     };
@@ -619,20 +618,17 @@ export function getAgreementTemplate(
   if (isFullStackDeveloperAgreement(agreement)) {
     const fixed = resolveFixedSalaryBreakdown(agreement);
     const totalStr = formatINR(fixed.totalMonthlySalary);
-    const idClause = agreement.employeeId?.trim()
-      ? ` (Employee ID: ${agreement.employeeId.trim()})`
-      : '';
 
     return {
       documentHeadingLeft: 'FULL STACK WEB',
       documentHeadingRight: 'DEVELOPER AGREEMENT',
       documentSubtitle: `${fixed.designation.toUpperCase()} (${fixed.department.toUpperCase()}) — FIXED MONTHLY SALARY AGREEMENT`,
-      openingParagraph: `This Employment & Technical Service Agreement ("Agreement") is entered into on ${issuedFormatted} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${agreement.employeeName}${idClause}, effective from ${joinedFormatted}, confirming your appointment as Full Stack Web Developer (Designation: ${fixed.designation}, Department: ${fixed.department}) on a direct fixed monthly salary of ${totalStr} per month.`,
+      openingParagraph: `This Employment & Technical Service Agreement ("Agreement") is entered into on ${wordingValue('issueDate', issuedFormatted)} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${wordingValue('employeeName', agreement.employeeName)} (Employee ID: ${wordingValue('employeeCode', agreement.employeeId)}), effective from ${wordingValue('joiningDate', joinedFormatted)}, confirming your appointment as Full Stack Web Developer (Designation: ${wordingValue('designation', fixed.designation)}, Department: ${wordingValue('department', fixed.department)}) on a direct fixed monthly salary of ${wordingValue('monthlySalary', totalStr)} per month.`,
       fixedSalaryBreakdown: fixed,
       page1Clauses: [
         {
-          title: '1. Core Scope of Work — Full Stack Development & Maintenance',
-          body: `You are responsible for end-to-end development, deployment, and proper ongoing maintenance of A&H Solutions' websites, web applications, and internal operational dashboards—covering frontend interfaces, backend logic/APIs, database integrity, responsive UI/UX quality, hosting configuration, routine backups, and security upkeep across assigned systems (${projectLabel}).`,
+          title: '1. Core Scope of Work - Full Stack Development & Maintenance',
+          body: `You are responsible for end-to-end development, deployment, and proper ongoing maintenance of A&H Solutions' websites, web applications, and internal operational dashboards-covering frontend interfaces, backend logic/APIs, database integrity, responsive UI/UX quality, hosting configuration, routine backups, and security upkeep across assigned systems (${wordingValue('technicalScope', agreement.technicalScope || projectLabel)}).`,
         },
         {
           title: '2. On-Demand Bug, Error & Glitch Resolution Workflow',
@@ -644,16 +640,16 @@ export function getAgreementTemplate(
         },
         {
           title: '4. Future Role Growth, Senior Upgrade & Compensation Revision',
-          body: `This appointment operates on a direct fixed monthly salary of ${totalStr}/month (no sales multipliers or profit-sharing slabs). As A&H Solutions' projects and technical operations scale up over time, based on consistent performance, code reliability, and capability, the Company will upgrade/convert your role into a higher/senior technical position handling broader end-to-end systems with formally revised compensation terms.`,
+          body: `This appointment operates on a direct fixed monthly salary of ${wordingValue('monthlySalary', totalStr)}/month (no sales multipliers or profit-sharing slabs). As A&H Solutions' projects and technical operations scale up over time, based on consistent performance, code reliability, and capability, the Company will upgrade/convert your role into a higher/senior technical position handling broader end-to-end systems with formally revised compensation terms.`,
         },
       ],
       companyPolicyTitle: 'COMPANY POLICY',
       companyPolicyPoints: IT_COMPANY_POLICY_POINTS,
       payoutProcessTitle: 'Fixed Monthly Salary Disbursement & Terms',
       payoutProcessParagraphs: [
-        `Your total fixed monthly compensation of ${totalStr} (${formatINR(fixed.annualizedSalary)}/year) is structured as itemized in the breakdown table above—free of any target multipliers or sales commission thresholds. Salaries are processed monthly upon standard attendance verification and approved payroll cycle, with Provident Fund (PF) marked as ${fixed.pfApplicable ? 'Applicable' : 'Not Applicable'}.${agreement.salaryNotes?.trim() ? ` Additional Notes: ${agreement.salaryNotes.trim()}.` : ''}`,
+        `Your total fixed monthly compensation of ${wordingValue('monthlySalary', totalStr)} (${wordingValue('annualSalary', formatINR(fixed.annualizedSalary))}/year) is structured as itemized in the breakdown table above-free of any target multipliers or sales commission thresholds. Salaries are processed monthly upon standard attendance verification and approved payroll cycle, with Provident Fund (PF) marked as ${wordingValue('providentFund', fixed.pfApplicable ? 'Applicable' : 'Not Applicable')}.${wordingValue('payoutNotes', additionalNotes)}`,
       ],
-      acknowledgementParagraph: `Employee Acceptance Declaration: I, ${agreement.employeeName}, hereby confirm that I have carefully read, understood, and voluntarily accept all terms, technical responsibilities, on-demand bug-fix expectations, the direct fixed monthly salary of ${totalStr} (PF: ${fixed.pfApplicable ? 'Applicable' : 'Not Applicable'}), IP ownership, and the 6-Point Company Policy governed under the Supreme Court of India legal framework.`,
+      acknowledgementParagraph: `Employee Acceptance Declaration: I, ${wordingValue('employeeName', agreement.employeeName)}, hereby confirm that I have carefully read, understood, and voluntarily accept all terms, technical responsibilities, on-demand bug-fix expectations, the direct fixed monthly salary of ${wordingValue('monthlySalary', totalStr)} (PF: ${wordingValue('providentFund', fixed.pfApplicable ? 'Applicable' : 'Not Applicable')}), IP ownership, and the 6-Point Company Policy governed under the Supreme Court of India legal framework.`,
       compensationSummaryLabel: `${totalStr} / month (Fixed)`,
       profitShareSummaryLabel: 'Not Applicable (Fixed Monthly Salary)',
     };
@@ -662,43 +658,27 @@ export function getAgreementTemplate(
   // HR / Talent Acquisition — Per-Candidate Recruitment Payout (Selection + 45-Day Active Completion Rule)
   if (isHRTalentAgreement(agreement)) {
     const hr = resolveHRPayoutBreakdown(agreement);
-    const idClause = agreement.employeeId?.trim()
-      ? ` (Employee ID: ${agreement.employeeId.trim()})`
-      : '';
     const scopeRatesClause =
       hr.scope === 'both'
-        ? `Private Projects at ${formatINR(hr.privateRate)} per eligible candidate and Government Projects at ${formatINR(hr.govRate)} per eligible candidate (Project Scope: Private & Government — Both)`
+        ? `Private Projects at ${formatINR(hr.privateRate)} per eligible candidate and Government Projects at ${formatINR(hr.govRate)} per eligible candidate (Project Scope: Private & Government - Both)`
         : hr.scope === 'private'
         ? `Private Projects at ${formatINR(hr.privateRate)} per eligible candidate (Project Scope: Private Only; Government projects are excluded under this scope)`
         : `Government Projects at ${formatINR(hr.govRate)} per eligible candidate (Project Scope: Government Only; Private projects are excluded under this scope)`;
-
-    const calculatedPreviewSentence = hr.hasCandidateCounts
-      ? ` Based on the recorded eligible 45-day-completed count (${[
-          hr.includesPrivate && hr.privateCount > 0
-            ? `${hr.privateCount} Private × ${formatINR(hr.privateRate)} = ${formatINR(hr.privateTotal)}`
-            : '',
-          hr.includesGovernment && hr.govCount > 0
-            ? `${hr.govCount} Government × ${formatINR(hr.govRate)} = ${formatINR(hr.govTotal)}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' + ')}), the current calculated payout preview totals ${formatINR(hr.totalCalculatedPayout)}.`
-      : '';
 
     return {
       documentHeadingLeft: 'HR / TALENT ACQUISITION',
       documentHeadingRight: 'AGREEMENT',
       documentSubtitle: `${hr.designation.toUpperCase()} — ${hr.scopeLabel.toUpperCase()} · PER-CANDIDATE PAYOUT`,
-      openingParagraph: `This Hiring & Recruitment Association Agreement ("Agreement") is entered into on ${issuedFormatted} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${agreement.employeeName}${idClause}, effective from ${joinedFormatted}, appointing you as ${hr.designation} under the HR / Talent Acquisition division for project scope: ${hr.scopeLabel}.`,
+      openingParagraph: `This Hiring & Recruitment Association Agreement ("Agreement") is entered into on ${wordingValue('issueDate', issuedFormatted)} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${wordingValue('employeeName', agreement.employeeName)} (Employee ID: ${wordingValue('employeeCode', agreement.employeeId)}), effective from ${wordingValue('joiningDate', joinedFormatted)}, appointing you as ${wordingValue('designation', hr.designation)} under the HR / Talent Acquisition division for project scope: ${wordingValue('recruitmentScope', hr.scopeLabel)}.`,
       hrPayoutBreakdown: hr,
       page1Clauses: [
         {
           title: '1. Core Recruitment & Talent Acquisition Scope of Work',
-          body: `You are responsible for end-to-end hiring and recruitment support under A&H Solutions' approved project scope (${hr.scopeLabel})—including sourcing genuine candidates, preliminary screening, verifying basic eligibility/KYC readiness, scheduling interviews with project/management leads, assisting with candidate onboarding, and maintaining accurate recruitment pipeline trackers without collecting any unauthorized fee from applicants.`,
+          body: `You are responsible for end-to-end hiring and recruitment support under A&H Solutions' approved project scope (${wordingValue('recruitmentScope', hr.scopeLabel)})-including sourcing genuine candidates, preliminary screening, verifying basic eligibility/KYC readiness, scheduling interviews with project/management leads, assisting with candidate onboarding, and maintaining accurate recruitment pipeline trackers without collecting any unauthorized fee from applicants.`,
         },
         {
           title: '2. Per-Candidate Payout Structure & Approved Project Scope',
-          body: `This association operates strictly on a verified per-candidate payout structure (no fixed monthly retainer, sales multipliers, or profit-sharing slabs unless amended in writing): ${scopeRatesClause}.${calculatedPreviewSentence} Only candidates hired directly under your approved project scope (${hr.scopeLabel}) and formally logged in Company onboarding records qualify for payout.`,
+          body: `This association operates strictly on a verified per-candidate payout structure (no fixed monthly retainer, sales multipliers, or profit-sharing slabs unless amended in writing): ${wordingValue('recruitmentTerms', scopeRatesClause)}. Only candidates hired directly under your approved project scope (${wordingValue('recruitmentScope', hr.scopeLabel)}) and formally logged in Company onboarding records qualify for payout.`,
         },
         {
           title: '3. Mandatory 45-Day Post-Selection Probation / Completion Rule',
@@ -713,10 +693,10 @@ export function getAgreementTemplate(
       companyPolicyPoints: HR_COMPANY_POLICY_POINTS,
       payoutProcessTitle: '45-Day Eligibility, Monthly Report Reconciliation & Settlement',
       payoutProcessParagraphs: [
-        `1. Monthly Reconciliation & 45-Day Verification: At the close of each calendar month, A&H Solutions reconciles your submitted Monthly Candidate Report against official selection registers and active attendance logs. Each candidate matures for payout strictly upon completing 45 active working days post-selection within your authorized scope (${hr.scopeLabel}).`,
-        `2. Exclusions & Disbursement: Unverified entries, duplicate/pre-existing profiles, non-selected candidates, and candidates leaving or terminated prior to completing 45 days are strictly ineligible for payout. Verified dues are settled in the approved monthly payout cycle subject to applicable statutory/TDS rules.${agreement.salaryNotes?.trim() ? ` Additional Notes: ${agreement.salaryNotes.trim()}.` : ''}`,
+        `1. Monthly Reconciliation & 45-Day Verification: At the close of each calendar month, A&H Solutions reconciles your submitted Monthly Candidate Report against official selection registers and active attendance logs. Each candidate matures for payout strictly upon completing 45 active working days post-selection within your authorized scope (${wordingValue('recruitmentScope', hr.scopeLabel)}).`,
+        `2. Exclusions & Disbursement: Unverified entries, duplicate/pre-existing profiles, non-selected candidates, and candidates leaving or terminated prior to completing 45 days are strictly ineligible for payout. Verified dues are settled in the approved monthly payout cycle subject to applicable statutory/TDS rules.${wordingValue('payoutNotes', additionalNotes)}`,
       ],
-      acknowledgementParagraph: `Acceptance Declaration: I, ${agreement.employeeName}, hereby confirm that I have read, understood, and voluntarily accept this HR / Talent Acquisition Agreement (${hr.designation} · Scope: ${hr.scopeLabel}), including the per-candidate payout rates (${hr.rateSummaryShort}), the mandatory Selection + 45-Day active work completion rule, monthly candidate report verification, and the 6-Point Company Policy governed under the Supreme Court of India legal framework.`,
+      acknowledgementParagraph: `Acceptance Declaration: I, ${wordingValue('employeeName', agreement.employeeName)}, hereby confirm that I have read, understood, and voluntarily accept this HR / Talent Acquisition Agreement (${wordingValue('designation', hr.designation)} · Scope: ${wordingValue('recruitmentScope', hr.scopeLabel)}), including the per-candidate payout rates (${wordingValue('recruitmentRates', hr.rateSummaryShort)}), the mandatory Selection + 45-Day active work completion rule, monthly candidate report verification, and the 6-Point Company Policy governed under the Supreme Court of India legal framework.`,
       compensationSummaryLabel: hr.rateSummaryFull,
       profitShareSummaryLabel: `${hr.scopeLabel} · Selection + 45 Days Completed`,
     };
@@ -735,30 +715,30 @@ export function getAgreementTemplate(
       documentHeadingLeft: 'PROJECT MANAGER',
       documentHeadingRight: 'AGREEMENT',
       documentSubtitle: `${projectLabel.toUpperCase()} — ${multLabel} GROWTH & 1X-ONWARD PROFIT-SHARE AGREEMENT`,
-      openingParagraph: `This Service & Engagement Agreement ("Agreement") is entered into on ${issuedFormatted} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${agreement.employeeName} (Employee ID: ${agreement.employeeId}), effective from ${joinedFormatted}, for the role of Project Manager assigned to ${projectLabel}.`,
+      openingParagraph: `This Service & Engagement Agreement ("Agreement") is entered into on ${wordingValue('issueDate', issuedFormatted)} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${wordingValue('employeeName', agreement.employeeName)} (Employee ID: ${wordingValue('employeeCode', agreement.employeeId)}), effective from ${wordingValue('joiningDate', joinedFormatted)}, for the role of Project Manager assigned to ${wordingValue('project', projectLabel)}.`,
       multiplierMetrics: metrics,
       page1Clauses: [
         {
-          title: 'Clause 1 — Appointment, 1-Month Probation & Operational Responsibilities',
-          body: `Engagement begins with a 1-month probation period; lack of measurable progress may lead to separation next month, while verified growth unlocks continuation and additional Company projects. Core duties: (1) end-to-end execution of ${projectLabel}; (2) scaling monthly Gross Profit from 1x (${baselineStr}) to ${multLabel} (${targetStr}); (3) team allocation & supervision; (4) daily attendance enforcement; (5) CRM/MIS accuracy; (6) daily & weekly reporting; (7) lead quality & KYC verification; (8) SLA & client coordination; (9) transparent expense accounting; and (10) zero fake/unauthorized bookings.`,
+          title: 'Clause 1 - Appointment, 1-Month Probation & Operational Responsibilities',
+          body: `Engagement begins with a 1-month probation period; lack of measurable progress may lead to separation next month, while verified growth unlocks continuation and additional Company projects. Core duties: (1) end-to-end execution of ${wordingValue('project', projectLabel)}; (2) scaling monthly Gross Profit from 1x (${wordingValue('baseline', baselineStr)}) to ${wordingValue('multiplier', multLabel)} (${wordingValue('requiredTarget', targetStr)}); (3) team allocation & supervision; (4) daily attendance enforcement; (5) CRM/MIS accuracy; (6) daily & weekly reporting; (7) lead quality & KYC verification; (8) SLA & client coordination; (9) transparent expense accounting; and (10) zero fake/unauthorized bookings.`,
         },
         {
-          title: 'Clause 2 — Compensation Structure',
-          body: `The Project Manager shall not receive a fixed monthly salary under this arrangement. The Project Manager shall be entitled to up to ${primaryPct}% of verified monthly Net Profit upon achieving the ${multLabel} Gross Profit target (${targetStr}) from the 1x baseline (${baselineStr}). Payout eligibility and scaling apply strictly on performance achieved beyond the 1x baseline (${baselineStr})—the payout percentage is calculated proportionally in accordance with actual growth achieved above 1x up to the ${multLabel} target (and if ${multLabel} is not fully achieved above 1x, the fallback/base share of ${fallbackPct}% or proportional 1x+ slab as verified by management applies).`,
+          title: 'Clause 2 - Compensation Structure',
+          body: `The Project Manager shall not receive a fixed monthly salary under this arrangement. The Project Manager shall be entitled to up to ${wordingValue('profitSharePercent', String(primaryPct))}% of verified monthly Net Profit upon achieving the ${wordingValue('multiplier', multLabel)} Gross Profit target (${wordingValue('requiredTarget', targetStr)}) from the 1x baseline (${wordingValue('baseline', baselineStr)}). Payout eligibility and scaling apply strictly on performance achieved beyond the 1x baseline (${wordingValue('baseline', baselineStr)})-the payout percentage is calculated proportionally in accordance with actual growth achieved above 1x up to the ${wordingValue('multiplier', multLabel)} target (and if ${wordingValue('multiplier', multLabel)} is not fully achieved above 1x, the fallback/base share of ${wordingValue('fallbackSharePercent', String(fallbackPct))}% or proportional 1x+ slab as verified by management applies).`,
         },
         {
-          title: 'Clause 3 — Performance Commitment',
-          body: `Within the initial 30-day performance period, the Project Manager shall work toward scaling project results from the 1x Monthly Gross Profit Baseline (${baselineStr}) to the ${multLabel} Monthly Gross Profit Target (${targetStr}). Both figures (1x = ${baselineStr} and ${multLabel} = ${targetStr}) represent performance benchmarks and are not a guaranteed financial outcome.`,
+          title: 'Clause 3 - Performance Commitment',
+          body: `Within the initial 30-day performance period, the Project Manager shall work toward scaling project results from the 1x Monthly Gross Profit Baseline (${wordingValue('baseline', baselineStr)}) to the ${wordingValue('multiplier', multLabel)} Monthly Gross Profit Target (${wordingValue('requiredTarget', targetStr)}). Both figures (1x = ${wordingValue('baseline', baselineStr)} and ${wordingValue('multiplier', multLabel)} = ${wordingValue('requiredTarget', targetStr)}) represent performance benchmarks and are not a guaranteed financial outcome.`,
         },
       ],
       companyPolicyTitle: 'COMPANY POLICY',
       companyPolicyPoints: COMPANY_POLICY_POINTS,
-      payoutProcessTitle: 'Clause 6 — Profit Sharing and Payment',
+      payoutProcessTitle: 'Clause 6 - Profit Sharing and Payment',
       payoutProcessParagraphs: [
-        `1. 1x-Onward Proportional Payout & Expense Reconciliation: Payout calculation applies strictly to verified performance achieved after crossing the 1x baseline (${baselineStr}), scaled proportionally according to the actual growth milestone reached toward the ${multLabel} target (${targetStr}) up to ${primaryPct}% Net Profit Share (or ${fallbackPct}% fallback/1x+ slab where applicable). Verified monthly Net Profit is computed strictly after deducting all direct project expenses, team salaries/incentives, vendor outlays, and internal Company administrative costs, and is processed following monthly reconciliation and management approval.${agreement.salaryNotes?.trim() ? ` Additional Notes: ${agreement.salaryNotes.trim()}.` : ''}`,
-        `2. Baseline Threshold & Zero/Negative Profit Rule: No profit-sharing payment shall be due for a month in which the project fails to cross the 1x baseline threshold (${baselineStr}) or records zero or negative Net Profit. Approved disbursements are subject to applicable statutory/TDS deductions.`,
+        `1. 1x-Onward Proportional Payout & Expense Reconciliation: Payout calculation applies strictly to verified performance achieved after crossing the 1x baseline (${wordingValue('baseline', baselineStr)}), scaled proportionally according to the actual growth milestone reached toward the ${wordingValue('multiplier', multLabel)} target (${wordingValue('requiredTarget', targetStr)}) up to ${wordingValue('profitSharePercent', String(primaryPct))}% Net Profit Share (or ${wordingValue('fallbackSharePercent', String(fallbackPct))}% fallback/1x+ slab where applicable). Verified monthly Net Profit is computed strictly after deducting all direct project expenses, team salaries/incentives, vendor outlays, and internal Company administrative costs, and is processed following monthly reconciliation and management approval.${wordingValue('payoutNotes', additionalNotes)}`,
+        `2. Baseline Threshold & Zero/Negative Profit Rule: No profit-sharing payment shall be due for a month in which the project fails to cross the 1x baseline threshold (${wordingValue('baseline', baselineStr)}) or records zero or negative Net Profit. Approved disbursements are subject to applicable statutory/TDS deductions.`,
       ],
-      acknowledgementParagraph: `By signing below, I, ${agreement.employeeName}, accept the Project Manager Agreement for ${projectLabel}, including the zero-fixed-salary structure, 1x (${baselineStr}) to ${multLabel} (${targetStr}) Gross Profit target, strictly 1x-onward up to ${primaryPct}% (${fallbackPct}% fallback) Net Profit Share, and the A&H Solutions Company Policy.`,
+      acknowledgementParagraph: `By signing below, I, ${wordingValue('employeeName', agreement.employeeName)}, accept the Project Manager Agreement for ${wordingValue('project', projectLabel)}, including the zero-fixed-salary structure, 1x (${wordingValue('baseline', baselineStr)}) to ${wordingValue('multiplier', multLabel)} (${wordingValue('requiredTarget', targetStr)}) Gross Profit target, strictly 1x-onward up to ${wordingValue('profitSharePercent', String(primaryPct))}% (${wordingValue('fallbackSharePercent', String(fallbackPct))}% fallback) Net Profit Share, and the A&H Solutions Company Policy.`,
       compensationSummaryLabel: salaryText,
       profitShareSummaryLabel: `Up to ${primaryPct}% (${multLabel} = ${targetStr} from 1x = ${baselineStr}) / ${fallbackPct}% Fallback`,
     };
@@ -781,7 +761,8 @@ export function getAgreementTemplate(
     pct > 0
       ? ` alongside a ${pct}% Commission / Net Profit Share on verified realizations above deductions`
       : '';
-  const achievedClauseText = metrics.achievedPerformance
+  const agreedTarget = roleTitle === 'Relationship Manager' && Boolean(agreement.targetGrossProfit);
+  const achievedClauseText = metrics.achievedPerformance !== undefined
     ? ` For recorded/evaluated achievement of ${formatINR(metrics.achievedPerformance)}, the auto-calculated payout equals ${calculatedStr}.`
     : '';
 
@@ -789,30 +770,30 @@ export function getAgreementTemplate(
     documentHeadingLeft: roleTitle.toUpperCase(),
     documentHeadingRight: 'AGREEMENT',
     documentSubtitle: `${projectLabel.toUpperCase()} — ${multLabel} TARGET MULTIPLIER & PAYOUT AGREEMENT`,
-    openingParagraph: `This Service & Employment Agreement ("Agreement") is entered into on ${issuedFormatted} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${agreement.employeeName} (Employee ID: ${agreement.employeeId}), effective from ${joinedFormatted}, governing your appointment as ${roleTitle} for ${projectLabel}.`,
+    openingParagraph: `This Service & Employment Agreement ("Agreement") is entered into on ${wordingValue('issueDate', issuedFormatted)} between A&H Solutions (Srinagar, Jammu & Kashmir, India) and ${wordingValue('employeeName', agreement.employeeName)} (Employee ID: ${wordingValue('employeeCode', agreement.employeeId)}), effective from ${wordingValue('joiningDate', joinedFormatted)}, governing your appointment as ${wordingValue('position', roleTitle)} for ${wordingValue('project', projectLabel)}.`,
     multiplierMetrics: metrics,
     page1Clauses: [
       {
-        title: `1. Target Multiplier (${multLabel}), Auto-Calculated Target & Compensation Structure`,
-        body: `Based on the 1x Base Figure of ${baselineStr} and manually assigned ${multLabel} Target Multiplier, your Required Monthly Target is automatically set at ${targetStr} (${baselineStr} × ${metrics.multiplier}). Achieving the ${multLabel} target (${targetStr}) unlocks a Target Achievement Payout / Salary of ${targetPayoutStr}${commissionClauseText}. Payout scaling applies strictly beyond the 1x baseline (${baselineStr}) toward ${targetStr} (e.g., reaching ${midpointSalesStr} at 50% growth above 1x yields ${midpointPayoutStr}), while performance at or below 1x receives only the Fallback / Base Salary of ${fallbackStr}.${achievedClauseText}${agreement.salaryNotes?.trim() ? ` Notes: ${agreement.salaryNotes.trim()}.` : ''}`,
+        title: `1. Target Multiplier (${wordingValue('multiplier', multLabel)}), Auto-Calculated Target & Compensation Structure`,
+        body: `Based on the 1x Base Figure of ${wordingValue('baseline', baselineStr)} and manually assigned ${wordingValue('multiplier', multLabel)} Target Multiplier, your Required Monthly Target is ${agreedTarget ? 'set by agreement at' : 'automatically set at'} ${wordingValue('requiredTarget', targetStr)}${agreedTarget ? '' : ` (${wordingValue('baseline', baselineStr)} × ${wordingValue('multiplierNumber', String(metrics.multiplier))})`}. Achieving the ${wordingValue('multiplier', multLabel)} target (${wordingValue('requiredTarget', targetStr)}) unlocks a Target Achievement Payout / Salary of ${wordingValue('targetPayout', targetPayoutStr)}${wordingValue('commissionTerms', commissionClauseText)}. Payout scaling applies strictly beyond the 1x baseline (${wordingValue('baseline', baselineStr)}) toward ${wordingValue('requiredTarget', targetStr)} (e.g., reaching ${wordingValue('midpointPerformance', midpointSalesStr)} at 50% growth above 1x yields ${wordingValue('midpointPayout', midpointPayoutStr)}), while performance at or below 1x receives only the Fallback / Base Salary of ${wordingValue('fallbackSalary', fallbackStr)}.${wordingValue('recordedPayoutTerms', achievedClauseText)}${wordingValue('payoutNotes', additionalNotes)}`,
       },
       {
         title: isSales
           ? '2. Sales Operations, Performance Commitment & Reporting Duties'
           : '2. Client Relationship, Performance Commitment & Reporting Duties',
         body: isSales
-          ? `As Sales Manager for ${projectLabel}, you commit to scaling verified monthly sales from the 1x baseline (${baselineStr}) toward the ${multLabel} target (${targetStr}) within the performance cycle (benchmark, not a guaranteed outcome). Duties include driving merchant/subscriber acquisition, coaching field executives, preventing fake/unverified orders, and submitting daily CRM & sales reports.`
-          : `As Relationship Manager for ${projectLabel}, you commit to scaling verified monthly output from the 1x baseline (${baselineStr}) toward the ${multLabel} target (${targetStr}) within the performance cycle (benchmark, not a guaranteed outcome). Duties include managing merchant/subscriber relationships, coordinating onboarding/installations, resolving escalations, and maintaining daily CRM & attendance records.`,
+          ? `As Sales Manager for ${wordingValue('project', projectLabel)}, you commit to scaling verified monthly sales from the 1x baseline (${wordingValue('baseline', baselineStr)}) toward the ${wordingValue('multiplier', multLabel)} target (${wordingValue('requiredTarget', targetStr)}) within the performance cycle (benchmark, not a guaranteed outcome). Duties include driving merchant/subscriber acquisition, coaching field executives, preventing fake/unverified orders, and submitting daily CRM & sales reports.`
+          : `As Relationship Manager for ${wordingValue('project', projectLabel)}, you commit to scaling verified monthly output from the 1x baseline (${wordingValue('baseline', baselineStr)}) toward the ${wordingValue('multiplier', multLabel)} target (${wordingValue('requiredTarget', targetStr)}) within the performance cycle (benchmark, not a guaranteed outcome). Duties include managing merchant/subscriber relationships, coordinating onboarding/installations, resolving escalations, and maintaining daily CRM & attendance records.`,
       },
     ],
     companyPolicyTitle: 'COMPANY POLICY',
     companyPolicyPoints: COMPANY_POLICY_POINTS,
     payoutProcessTitle: 'Target Payout, 1x-Onward Proportional Scaling & Settlement Process',
     payoutProcessParagraphs: [
-      `1. Automatic Target & Payout Calculation: Required Target equals 1x Baseline (${baselineStr}) × ${multLabel} = ${targetStr}. Full ${multLabel} achievement unlocks ${targetPayoutStr}${commissionClauseText}. Partial verified growth strictly beyond 1x (${baselineStr}) scales proportionally between the Fallback Base (${fallbackStr}) and Target Payout (${targetPayoutStr})—calculated as Fallback + [(Achieved − ${baselineStr}) / (${targetStr} − ${baselineStr})] × (${targetPayoutStr} − ${fallbackStr}).${metrics.achievedPerformance ? ` Calculated Payout at ${formatINR(metrics.achievedPerformance)}: ${calculatedStr}.` : ''}`,
-      `2. Verification, Adjustments & Zero-Growth Threshold: All monthly payouts are processed after audit verification of genuine activations/sales, deduction of cancellations, chargebacks, direct project costs, and statutory/TDS compliance. Months failing to cross the 1x baseline (${baselineStr}) or showing zero/negative realization receive no growth payout beyond ${fallbackStr}.`,
+      `1. Automatic Target & Payout Calculation: Required Target equals 1x Baseline (${wordingValue('baseline', baselineStr)}) × ${wordingValue('multiplier', multLabel)} = ${wordingValue('requiredTarget', targetStr)}. Full ${wordingValue('multiplier', multLabel)} achievement unlocks ${wordingValue('targetPayout', targetPayoutStr)}${wordingValue('commissionTerms', commissionClauseText)}. Partial verified growth strictly beyond 1x (${wordingValue('baseline', baselineStr)}) scales proportionally between the Fallback Base (${wordingValue('fallbackSalary', fallbackStr)}) and Target Payout (${wordingValue('targetPayout', targetPayoutStr)})—calculated as Fallback + [(Achieved − ${wordingValue('baseline', baselineStr)}) / (${wordingValue('requiredTarget', targetStr)} − ${wordingValue('baseline', baselineStr)})] × (${wordingValue('targetPayout', targetPayoutStr)} − ${wordingValue('fallbackSalary', fallbackStr)}).${wordingValue('recordedPayoutNote', metrics.achievedPerformance !== undefined ? ` Calculated Payout at ${formatINR(metrics.achievedPerformance)}: ${calculatedStr}.` : '')}`,
+      `2. Verification, Adjustments & Zero-Growth Threshold: All monthly payouts are processed after audit verification of genuine activations/sales, deduction of cancellations, chargebacks, direct project costs, and statutory/TDS compliance. Months failing to cross the 1x baseline (${wordingValue('baseline', baselineStr)}) or showing zero/negative realization receive no growth payout beyond ${wordingValue('fallbackSalary', fallbackStr)}.`,
     ],
-    acknowledgementParagraph: `By signing below, I, ${agreement.employeeName}, confirm that I have read, understood, and voluntarily accept this ${roleTitle} Agreement for ${projectLabel}, including the 1x (${baselineStr}) to ${multLabel} (${targetStr}) target multiplier structure, ${targetPayoutStr} target payout (${fallbackStr} fallback${pct > 0 ? ` + ${pct}% commission` : ''}), and the A&H Solutions Company Policy.`,
+    acknowledgementParagraph: `By signing below, I, ${wordingValue('employeeName', agreement.employeeName)}, confirm that I have read, understood, and voluntarily accept this ${wordingValue('position', roleTitle)} Agreement for ${wordingValue('project', projectLabel)}, including the 1x (${wordingValue('baseline', baselineStr)}) to ${wordingValue('multiplier', multLabel)} (${wordingValue('requiredTarget', targetStr)}) target multiplier structure, ${wordingValue('targetPayout', targetPayoutStr)} target payout (${wordingValue('fallbackSalary', fallbackStr)} fallback${wordingValue('commissionNote', pct > 0 ? ` + ${pct}% commission` : '')}), and the A&H Solutions Company Policy.`,
     compensationSummaryLabel: salaryText,
     profitShareSummaryLabel: `${targetPayoutStr} at ${multLabel} (${targetStr})${pct > 0 ? ` + ${pct}% Share` : ''} · Fallback ${fallbackStr}`,
   };

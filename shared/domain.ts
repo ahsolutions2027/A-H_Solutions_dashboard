@@ -18,6 +18,10 @@ export const compensationSchema = z.discriminatedUnion('model', [
 export const employeeSchema = z.object({
   code: identifier, name: label, title: label, department: label, location: label,
   manager: label, project: label, projectId: identifier.optional(), joiningDate: date, status: z.enum(['Active', 'On leave', 'Inactive']),
+  phone: z.string().trim().max(32).optional(),
+  email: z.union([z.email().max(254), z.literal('')]).optional(),
+  dateOfBirth: z.union([date, z.literal('')]).optional(),
+  emergencyContact: z.string().trim().max(32).optional(),
   compensation: compensationSchema,
 });
 
@@ -40,6 +44,7 @@ export const offerReviewStates: OfferState[] = ['review', 'approved', 'issuing']
 export type Offer = DocumentVersion & {
   id: string; employee: Employee; letterDate: string; state: OfferState; template: 'offer-v1' | 'offer-v2';
   createdBy: string; createdAt: string; updatedAt: string;
+  localReference?: true;
   approvedBy?: string; issuedBy?: string; issuedAt?: string; objectKey?: string; checksum?: string;
 };
 

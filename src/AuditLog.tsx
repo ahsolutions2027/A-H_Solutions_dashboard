@@ -1,3 +1,4 @@
+import { Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { api, type PageResult } from './client';
@@ -29,7 +30,7 @@ export function AuditLog({ user }: { user: User }) {
   const shown = text ? items.filter(item => `${item.actor} ${sentence(item.action)} ${item.recordId}`.toLowerCase().includes(text)) : items;
   return <section className="panel">
     <header className="panel-title"><div><h2>Activity log</h2><p>Every change made in the portal, newest first. Entries cannot be edited or removed.</p></div>
-      <label className="search"><input aria-label="Filter the loaded activity" value={filter} onChange={event => setFilter(event.target.value)} placeholder="Filter by person or action"/></label></header>
+      <label className="search"><Search aria-hidden="true"/><input aria-label="Filter the loaded activity" value={filter} onChange={event => setFilter(event.target.value)} placeholder="Filter by person or action"/></label></header>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="table-wrap stack"><table><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">Record</th></tr></thead>
       <tbody>{shown.map(item => <tr key={item.id}><td data-label="When">{when(item.at)}</td><td data-label="Who">{item.actor}</td><td data-label="Action">{sentence(item.action)}</td><td data-label="Record"><code>{item.recordId.slice(0, 18)}</code></td></tr>)}</tbody></table></div>

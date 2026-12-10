@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { documentRevisionSchema, type DocumentVersion, type Staff } from '../shared/domain';
 import type { Env } from './environment';
 import { database, WriteConflict, type Database, type Write } from './database';
@@ -11,10 +12,16 @@ type DraftInput = Pick<Versioned, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'
 
 export async function reviseDocument<T extends Versioned>(
   request: Request, env: Env, staff: Staff, collection: string, id: string,
-  createDraft: (source: T, draft: DraftInput) => Promise<T> | T,
+  createDraft: (source: T, draft: DraftInput, editedFields: unknown) => Promise<T> | T,
+  allowEditedReplacement = false,
 ) {
   if (staff.role !== 'admin') throw new HttpError(403, 'Only administrators can reissue or void documents.');
-  const command = documentRevisionSchema.parse(await body(request));
+  const command = documentRevisionSchema.extend({
+    edit: z.object({ updatedAt: z.iso.datetime(), fields: z.record(z.string(), z.unknown()) }).optional(),
+  }).parse(await body(request));
+  if (command.edit && (!allowEditedReplacement || command.action !== 'reissue')) {
+    throw new HttpError(400, 'Edited fields are only supported for agreement replacements.');
+  }
   const db = database(env);
   const stored = await db.get<T>(collection, id);
   if (!stored) throw new HttpError(404, 'Document was not found.');
@@ -49,6 +56,9 @@ export async function reviseDocument<T extends Versioned>(
     await db.commit([{ collection, id, updateTime: stored.updateTime, data }, audit(staff, 'void-document', id)]);
     return json(data);
   }
+  if (command.edit && (command.edit.updatedAt !== source.updatedAt || source.replacementId || source.supersededAt || source.voidedAt)) {
+    throw new HttpError(409, 'This agreement changed. Reopen it to edit the current version.');
+  }
   if (source.replacementId) {
     const existing = await db.get<T>(collection, source.replacementId);
     if (existing) return json(existing.data);
@@ -57,11 +67,16 @@ export async function reviseDocument<T extends Versioned>(
   const draft = await createDraft(source, {
     id: crypto.randomUUID(), state: 'draft', createdBy: staff.uid, createdAt: now, updatedAt: now,
     version: (source.version ?? 1) + 1, replacesId: source.id, revisionReason: command.reason,
-  });
-  await db.commit([
-    { collection, id, updateTime: stored.updateTime, data: { ...source, replacementId: draft.id, updatedAt: now } },
-    { collection, id: draft.id, data: draft }, audit(staff, 'draft-replacement', draft.id),
-  ]);
+  }, command.edit?.fields);
+  try {
+    await db.commit([
+      { collection, id, updateTime: stored.updateTime, data: { ...source, replacementId: draft.id, updatedAt: now } },
+      { collection, id: draft.id, data: draft }, audit(staff, 'draft-replacement', draft.id),
+    ]);
+  } catch (error) {
+    if (error instanceof WriteConflict) throw new HttpError(409, 'This agreement changed. Reopen it to edit the current version.');
+    throw error;
+  }
   return json(draft, 201);
 }
 

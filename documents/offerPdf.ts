@@ -1,5 +1,5 @@
 import { createDocument, documentAmount, documentFont, verifyDocumentText, type DocumentFonts } from './typefaces';
-import { compensationSummary, type Offer } from '../shared/domain';
+import { compensationSummary, formatMoney, type Offer } from '../shared/domain';
 import { offerValues, sectionText, type TemplateSet } from './templates';
 import { drawLetterhead } from './letterhead';
 import { amountTable, details, footer, page, signatureBlockHeight, signatures, signatureSpacing } from './layout';
@@ -64,18 +64,69 @@ export function renderOffer(offer: Offer, logo: Uint8Array, draft: boolean, sign
     sections[index].forEach(paragraph);
   }
   frame('Salary Annexure');
-  y = details(pdf, y, [['Employee', employee.name], ['Employee ID', employee.code],
-    ['Position', employee.title], ['Department', employee.department]]);
-  const rows: [string, number][] = [['Base salary', employee.compensation.base]];
-  if (employee.compensation.model === 'fixed') {
-    rows.push(['Housing allowance', employee.compensation.housing], ['Other allowances', employee.compensation.allowances]);
+  const compensation = employee.compensation;
+  if (offer.localReference && employee.project === 'JioFiber' && compensation.model === 'target') {
+    y = details(pdf, y, [
+      ['Employee Name', employee.name], ['Employee ID', employee.code],
+      ['Designation', employee.title], ['Assigned Project', employee.project],
+      ['Work Location', employee.location], ['Joining Date', values.joiningDate],
+      ['Offer Issue Date', formatLongDate(offer.letterDate)],
+      ['Monthly Target', `${compensation.monthlyTarget} (${pay.probationTarget} @ 80% Probation)`],
+    ]);
+    paragraph('Annual Cost to Company (CTC) (All Amounts in INR · Target-Based)');
+    const headings = ['Component', 'Monthly', 'Annual'];
+    const annexureAmount = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
+    const amount = (label: string, monthly: number) => [label, annexureAmount.format(monthly / 100), annexureAmount.format(monthly * 12 / 100)];
+    y = amountTable(pdf, y, headings, [
+      ['EMPLOYEE EARNINGS', '', ''],
+      amount('Base Salary (Full at 80%+ Target)', compensation.base),
+      amount('House Rent Allowance (HRA)', 0),
+      amount('Related / Special Allowance', 0),
+      amount('Gross Earnings', pay.monthlyFixed),
+    ]);
+    frame('Salary Annexure (continued)');
+    y = amountTable(pdf, y, headings, [
+      ['EMPLOYEE DEDUCTIONS', '', ''],
+      amount('Employee Provident Fund (PF)', 0),
+      amount('Professional Tax', 0),
+      amount('Employee State Insurance (ESI)', 0),
+      ['Income Tax (TDS)', 'As Applicable', 'As Applicable'],
+      amount('Total Deductions', 0),
+      amount('Net Salary Payable', pay.monthlyFixed),
+      ['EMPLOYER CONTRIBUTIONS', '', ''],
+      amount('Employer Provident Fund (PF)', 0),
+      amount('Employee State Insurance (ESI)', 0),
+      amount('Total Employer Contribution', 0),
+      ['PERFORMANCE INCENTIVE', '', ''],
+      amount('Performance Incentive (Earned at 100% Target)', pay.monthlyIncentive),
+      amount('TOTAL COST TO COMPANY (CTC)', pay.monthlyTotal),
+    ]);
+    paragraph('Notes');
+    paragraph('Salary figures are subject to applicable statutory deductions and payroll requirements.');
+    paragraph(`1-Month Probation Target Policy: Out of ${compensation.monthlyTarget} monthly activations, achieving 80% (${pay.probationTarget} activations) gives full base salary (INR ${formatMoney(compensation.base)}) without incentive; 100% target (${compensation.monthlyTarget} activations) gives full base salary + incentive (INR ${formatMoney(pay.monthlyTotal)}); below 80% results in proportional salary deduction.`);
+    paragraph('Performance incentive is linked to applicable performance and eligibility conditions.');
+    paragraph('Income Tax (TDS), where applicable, will be deducted in accordance with the applicable laws.');
+    paragraph('This Salary Annexure forms an integral part of the Offer Cum Appointment Letter issued by A&H Solutions.');
+    if (templates?.overrides.offer?.['offer.annexure']) wording('offer.annexure').forEach(paragraph);
   } else {
-    rows.push(['Performance incentive at full target', pay.monthlyIncentive]);
+    y = details(pdf, y, [['Employee', employee.name], ['Employee ID', employee.code],
+      ['Position', employee.title], ['Department', employee.department]]);
+    const rows: [string, number][] = [['Base salary', employee.compensation.base]];
+    if (employee.compensation.model === 'fixed') {
+      rows.push(['Housing allowance', employee.compensation.housing], ['Other allowances', employee.compensation.allowances]);
+    } else {
+      rows.push(['Performance incentive at full target', pay.monthlyIncentive]);
+    }
+    rows.push(['Total cost to company', pay.monthlyTotal]);
+    const annexureRows = rows.map(([name, value]) => [name, documentAmount(pdf, value), documentAmount(pdf, value * 12)]);
+    const statutoryAmount = offer.localReference && employee.project === 'JioFiber'
+      ? '₹0' : 'Not specified';
+    annexureRows.splice(-1, 0,
+      ['Employee Provident Fund (PF)', statutoryAmount, statutoryAmount],
+      ['Employee State Insurance (ESI)', statutoryAmount, statutoryAmount]);
+    y = amountTable(pdf, y, ['Component', 'Monthly (INR)', 'Annual (INR)'], annexureRows);
+    wording('offer.annexure').forEach(paragraph);
   }
-  rows.push(['Total cost to company', pay.monthlyTotal]);
-  y = amountTable(pdf, y, ['Component', 'Monthly (INR)', 'Annual (INR)'],
-    rows.map(([name, value]) => [name, documentAmount(pdf, value), documentAmount(pdf, value * 12)]));
-  wording('offer.annexure').forEach(paragraph);
 
   frame('Acceptance & Acknowledgement');
   wording('offer.acceptance').forEach(paragraph);

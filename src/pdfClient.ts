@@ -11,7 +11,7 @@ import { request } from './client';
 export type PdfDocument = { kind: 'offers'; record: Offer } | { kind: 'module'; record: ModuleRecord };
 const basePath = (doc: PdfDocument) => doc.kind === 'offers' ? `/offers/${doc.record.id}` : `/modules/${doc.record.module}/${doc.record.id}`;
 
-async function asset(path: string) {
+async function fetchAsset(path: string) {
   const response = await fetch(path);
   if (!response.ok || response.headers.get('Content-Type')?.startsWith('text/')) {
     throw new Error('A document file could not be loaded. Check your connection and retry.');
@@ -19,25 +19,47 @@ async function asset(path: string) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+const assets = new Map<string, Promise<Uint8Array>>();
+function asset(path: string) {
+  const cached = assets.get(path);
+  if (cached) return cached;
+  const pending = fetchAsset(path).catch(error => {
+    assets.delete(path);
+    throw error;
+  });
+  assets.set(path, pending);
+  return pending;
+}
+
 /** The published wording of every document. Never skipped: an official copy must always use the wording that is currently approved. */
 export async function publishedWording(user: User): Promise<TemplateSet> {
   return (await request(user, '/templates/published')).json() as Promise<TemplateSet>;
 }
 
-export async function buildPdf(doc: PdfDocument, draft: boolean, signature?: Uint8Array, templates?: TemplateSet): Promise<ArrayBuffer> {
-  const [{ documentLogoPath }, { documentFontPaths }] = await Promise.all([import('../documents/letterhead'), import('../documents/typefaces')]);
+export async function buildPdf(doc: PdfDocument, draft: boolean, signature?: Uint8Array, templates?: TemplateSet | Promise<TemplateSet>): Promise<ArrayBuffer> {
+  const [{ documentLogoPath }, { documentFontPaths }, wording, renderer] = await Promise.all([
+    import('../documents/letterhead'), import('../documents/typefaces'), templates,
+    doc.kind === 'offers' ? import('../documents/offerPdf') : import('../documents/operationsPdf'),
+  ]);
   const [logo, fonts] = await Promise.all([
     asset(documentLogoPath),
     doc.record.template?.endsWith('-v2') ? Promise.all(documentFontPaths.map(asset)) as Promise<[Uint8Array, Uint8Array]> : undefined,
   ]);
-  if (doc.kind === 'offers') return (await import('../documents/offerPdf')).renderOffer(doc.record, logo, draft, signature, fonts, templates);
-  return (await import('../documents/operationsPdf')).renderOperationsPdf(doc.record, logo, draft, signature, fonts, templates);
+  if (doc.kind === 'offers' && 'renderOffer' in renderer) return renderer.renderOffer(doc.record, logo, draft, signature, fonts, wording);
+  if (doc.kind === 'module' && 'renderOperationsPdf' in renderer) return renderer.renderOperationsPdf(doc.record, logo, draft, signature, fonts, wording);
+  throw new Error('The document renderer could not be loaded.');
 }
 
 /** What the viewer shows: the stored official copy once issued, otherwise a draft built here (or by the server when it is able to). */
-export async function pdfBlob(user: User, staff: Staff, doc: PdfDocument): Promise<Blob> {
+export async function pdfBlob(user: User, staff: Staff, doc: PdfDocument | { kind: 'module-demo'; record: ModuleRecord }): Promise<Blob> {
+  if (doc.kind === 'module-demo') {
+    return new Blob([await buildPdf({ kind: 'module', record: doc.record }, true, undefined, publishedWording(user))], { type: 'application/pdf' });
+  }
+  if (doc.kind === 'offers' && doc.record.localReference) {
+    return new Blob([await buildPdf(doc, true, undefined, publishedWording(user))], { type: 'application/pdf' });
+  }
   if (doc.record.state === 'issued' || staff.pdfMode === 'server') return (await request(user, basePath(doc) + '/pdf')).blob();
-  return new Blob([await buildPdf(doc, true, undefined, await publishedWording(user))], { type: 'application/pdf' });
+  return new Blob([await buildPdf(doc, true, undefined, publishedWording(user))], { type: 'application/pdf' });
 }
 
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('');

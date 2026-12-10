@@ -55,13 +55,13 @@ test('discarding a replacement draft frees the original to be reissued again', a
   const admin = await token(request, 'admin');
   const created = await (await request.post('/api/offers', { headers: admin, data: { employeeId: 'DEMO-001', letterDate: '2026-12-03' } })).json();
   for (const action of ['submit', 'approve']) expect((await request.post(`/api/offers/${created.id}/action`, { headers: admin, data: { action } })).ok()).toBe(true);
-  await page.goto('/#offers');
+  await page.goto('/#offers?queue=review');
   await page.getByLabel('Work email').fill('admin@example.test');
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
   await page.reload();
-  await page.locator(`[data-offer-id="${created.id}"]`).getByRole('button', { name: 'Open offer' }).click();
+  await page.locator(`[data-offer-id="${created.id}"]`).getByRole('button', { name: 'Open offer letter' }).click();
   await page.getByRole('button', { name: 'Issue offer', exact: true }).click();
   await expect(page.getByTitle('Issued PDF')).toBeVisible();
 

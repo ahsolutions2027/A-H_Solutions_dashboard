@@ -24,6 +24,7 @@ export interface Agreement {
   emergencyContactNumber: string;
   bloodGroup: string;
   projectName: string;
+  technicalScope?: string;
   agreementRole: string;
   designation?: string;
   department?: string;

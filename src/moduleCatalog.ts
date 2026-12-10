@@ -24,11 +24,13 @@ const projectColumns = [
 ];
 const amount = (key: string, label: string, initial: number, roles?: readonly string[]): Field =>
   ({ key, label, type: 'money', initial, min: 0, max: 1_000_000_000, roles });
-const management = ['Project Manager', 'Relationship Manager', 'Sales Manager'];
+const targetPayoutRoles = ['Relationship Manager', 'Sales Manager'];
+const management = ['Project Manager', ...targetPayoutRoles];
+const developerRole = ['Full Stack Web Developer'];
 
 export const moduleCatalog: Record<ModuleKey, ModuleDisplay> = {
   projects: {
-    title: 'Projects', description: 'Manage client projects and assign employees to delivery teams.', create: 'New project',
+    title: 'Projects', description: 'Create and manage operational programs such as Jio Fiber, Google Pay Revisit, and regional deployments.', create: 'Add Project',
     fields: projectFields, columns: projectColumns,
   },
   government: {
@@ -36,7 +38,7 @@ export const moduleCatalog: Record<ModuleKey, ModuleDisplay> = {
     create: 'New government project', fields: projectFields, columns: projectColumns,
   },
   credentials: {
-    title: 'Field credentials', description: 'Provision field accounts and manage their access to assigned projects.',
+    title: 'TL / ASM Credentials', description: 'Provision field accounts and manage their access to assigned projects.',
     create: 'Provision account',
     fields: [
       { key: 'title', label: 'Full name' }, { key: 'email', label: 'Work email' },
@@ -45,10 +47,10 @@ export const moduleCatalog: Record<ModuleKey, ModuleDisplay> = {
     columns: [{ key: 'email', label: 'Email' }, { key: 'position', label: 'Field role' }, { key: 'project', label: 'Project' }],
   },
   attendance: {
-    title: 'Daily attendance', description: 'Record attendance and review corrections before payroll.',
+    title: 'Daily attendance', description: 'Log and review daily employee attendance by project and reporting manager.',
     create: 'Record attendance',
-    fields: [employees, project, date, { key: 'attendance', label: 'Attendance', choices: ['Present', 'Absent', 'Half Day', 'Late', 'Leave'] }, notes],
-    columns: [{ key: 'date', label: 'Date' }, { key: 'project', label: 'Project' }, { key: 'attendance', label: 'Attendance' }],
+    fields: [employees, project, date, { key: 'checkIn', label: 'Check-In Time' }, { key: 'checkOutDate', label: 'Check-Out Date' }, { key: 'checkOut', label: 'Check-Out Time' }, { key: 'unpaidBreakMinutes', label: 'Unpaid Break (Minutes)' }, { key: 'attendance', label: 'Attendance Status', choices: ['Present', 'Absent', 'Half Day', 'Late', 'Leave'] }, notes],
+    columns: [{ key: 'date', label: 'Date' }, { key: 'project', label: 'Project' }, { key: 'checkIn', label: 'Check-In Time' }, { key: 'checkOutDate', label: 'Check-Out Date' }, { key: 'checkOut', label: 'Check-Out Time' }, { key: 'attendance', label: 'Attendance' }],
   },
   performance: {
     title: 'Performance tracking', description: 'Record targets and review verified performance by period.',
@@ -57,27 +59,37 @@ export const moduleCatalog: Record<ModuleKey, ModuleDisplay> = {
     columns: [{ key: 'period', label: 'Period' }, { key: 'project', label: 'Project' }, { key: 'achievement', label: 'Achievement' }],
   },
   reports: {
-    title: 'Field reports', description: 'Submit and review JioFiber activations and GPay merchant revisits.',
+    title: 'Jio Fiber & GPay Reports', description: 'Submit and review JioFiber activations and GPay merchant revisits.',
     create: 'New field report',
     fields: [project, date, { key: 'activity', label: 'Activity', choices: ['JioFiber activations', 'GPay merchant revisits'] }, { key: 'completed', label: 'Completed', type: 'number', min: 0 }, notes],
     columns: [{ key: 'date', label: 'Date' }, { key: 'project', label: 'Project' }, { key: 'completed', label: 'Completed' }],
   },
   agreements: {
     title: 'Agreements', description: 'Review employment and government executive agreements before issuing them.',
-    create: 'Draft agreement',
+    create: 'New employee agreement',
     fields: [
-      employees, project, { ...date, label: 'Agreement date' },
+      employees, { ...project, label: 'Assigned Project' }, { ...date, label: 'Issue Date' },
       { key: 'position', label: 'Agreement role', choices: agreementRoles },
-      amount('monthlyBase', 'Monthly base or retainer (INR)', 0),
+      amount('monthlyBase', 'Target payout (INR)', 0, [...targetPayoutRoles, 'Operation Head (Government Projects)']),
+      { ...amount('basicSalary', 'Basic / base salary (INR)', 7000, developerRole), optional: true },
+      { ...amount('hraAmount', 'Housing allowance / HRA (INR)', 0, developerRole), optional: true },
+      { ...amount('specialAllowance', 'Special allowance (INR)', 0, developerRole), optional: true },
+      { key: 'pfTreatment', label: 'Provident Fund (PF)', choices: ['not applicable', 'applicable'], roles: developerRole },
       amount('baseline', 'Baseline gross profit (INR)', 100000, management),
       { key: 'multiplier', label: 'Target multiplier', type: 'number', initial: 2, min: 1, max: 20, roles: management },
-      { key: 'profitShare', label: 'Profit share (%)', type: 'number', initial: 0, min: 0, max: 100, roles: management },
-      amount('fallback', 'Fallback salary (INR)', 0, management),
+      { key: 'profitShare', label: 'Maximum net profit share at target (%)', type: 'number', initial: 0, min: 0, max: 100, roles: management },
+      amount('fallback', 'Fallback salary (INR)', 0, targetPayoutRoles),
+      { ...amount('targetGrossProfit', 'Agreed target override (INR)', 0, ['Relationship Manager']), initial: '', optional: true },
+      { ...amount('achievedPerformance', 'Achieved performance (INR, optional)', 0, targetPayoutRoles), initial: '', optional: true },
+      { key: 'fallbackProfitPercent', label: 'Fallback profit share above 1× (%)', type: 'number', initial: 15, min: 0, max: 100, roles: ['Project Manager'] },
+      { ...notes, key: 'payoutNotes', label: 'Compensation or payout notes' },
       { key: 'recruitmentScope', label: 'Recruitment scope', choices: ['both', 'private', 'government'], roles: ['HR / Talent Acquisition'] },
       amount('privateRate', 'Private placement rate (INR)', 50, ['HR / Talent Acquisition']),
       amount('governmentRate', 'Government placement rate (INR)', 150, ['HR / Talent Acquisition']),
+      { key: 'privateEligibleCount', label: 'Private candidates eligible after 45 days', type: 'number', initial: 0, min: 0, roles: ['HR / Talent Acquisition'] },
+      { key: 'governmentEligibleCount', label: 'Government candidates eligible after 45 days', type: 'number', initial: 0, min: 0, roles: ['HR / Talent Acquisition'] },
     ],
-    columns: [{ key: 'position', label: 'Agreement role' }, { key: 'date', label: 'Date' }],
+    columns: [{ key: 'employeeCode', label: 'Employee ID' }, { key: 'position', label: 'Agreement role' }, { key: 'project', label: 'Project' }, { key: 'date', label: 'Issue date' }],
   },
   payslips: {
     title: 'Payslips', description: 'Calculate a monthly payslip, lock it through approval, and archive the issued PDF.',
@@ -94,7 +106,7 @@ export const moduleCatalog: Record<ModuleKey, ModuleDisplay> = {
     columns: [{ key: 'period', label: 'Period' }, { key: 'net', label: 'Net pay' }],
   },
   experience: {
-    title: 'Experience letters', description: 'Create and issue certificates from verified employment dates.',
+    title: 'Experience letters', description: 'Issue formal, signed Experience Certificates on A&H Solutions executive letterhead.',
     create: 'Draft experience letter',
     fields: [employees, { ...date, label: 'Issue date' }, { key: 'endDate', label: 'Relieving date', type: 'date' }, { ...notes, label: 'Conduct remarks' }],
     columns: [{ key: 'date', label: 'Issue date' }, { key: 'endDate', label: 'Relieving date' }],
@@ -121,6 +133,11 @@ export function initialField(field: Field, data?: Record<string, unknown>) {
 
 export function recordValue(record: ModuleRecord, key: string) {
   const input = record.input as Record<string, unknown>;
+  if (record.module === 'agreements') {
+    const agreement = (record as ModuleRecord<'agreements'>).input;
+    if (key === 'employeeCode') return agreement.particulars?.code ?? record.employee?.code ?? '—';
+    if (key === 'position' && agreement.customDesignation) return `${agreement.customDesignation} · ${agreement.position}`;
+  }
   if (key === 'project') return record.projectTitle ?? '—';
   if (key === 'net') return record.payroll ? '₹' + formatMoney(record.payroll.net) : '—';
   if (key === 'achievement') return new Intl.NumberFormat('en-IN', { style: 'percent', maximumFractionDigits: 1 })

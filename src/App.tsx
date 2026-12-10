@@ -1,14 +1,18 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from 'react';
+import type { ModuleOptions } from './ModuleForm';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { FirebaseError } from 'firebase/app';
 import { onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import { ArrowUpRight, BriefcaseBusiness, CalendarCheck, ChartNoAxesCombined, ClipboardList, FileBadge2, FilePenLine, History, FileSignature, FileText, KeyRound, LayoutDashboard, Landmark, LogOut, Menu, Plus, Receipt, Search, ShieldCheck, Users, X } from 'lucide-react';
+import { ArrowUpRight, BriefcaseBusiness, CalendarCheck, ChartNoAxesCombined, ClipboardList, Eye, EyeOff, FileBadge2, FilePenLine, History, FileSignature, FileText, KeyRound, LayoutDashboard, Landmark, LogOut, Menu, Pencil, Plus, Receipt, UserPlus, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { type Employee, type Offer, type OfferAction, type Staff, businessDate, compensationSummary, documentStatus, formatMoney, nextOfferState } from '../shared/domain';
-import { api, auth, request, type PageResult } from './client';
+import { api, auth, request, usesLocalAuth, type PageResult } from './client';
 import { finishIssue, pdfBlob } from './pdfClient';
 import { EmployeeForm } from './EmployeeForm';
 import { EmployeeHistory } from './EmployeeHistory';
 import { DocumentRevision, type RevisionAction } from './DocumentRevision';
+import { OfficialLetterhead } from './OfficialLetterhead';
+import { FieldReports } from './FieldReports';
 import { ModuleDocument, ModuleRegister } from './ModuleRegister';
-import { isModule, type ModuleRecord } from '../shared/modules';
+import { canReadModule, isFieldLeader, isModule, type ModuleRecord } from '../shared/modules';
 import { moduleCatalog } from './moduleCatalog';
 import { ComingSoon } from './ComingSoon';
 import { UpdateNotice } from './UpdateNotice';
@@ -28,8 +32,8 @@ const StaffAccess = lazy(() => import('./StaffAccess'));
 
 const groups = [
   { name: 'Workspace', links: [['overview', 'Overview', LayoutDashboard], ['employees', 'Employees', Users], ['projects', 'Projects', BriefcaseBusiness]] },
-  { name: 'Documents & Pay', links: [['offers', 'Offer letters', FileText], ['agreements', 'Agreements', FileSignature], ['payslips', 'Payslips', Receipt], ['experience', 'Experience letters', FileBadge2]] },
-  { name: 'Operations', links: [['government', 'Government projects', Landmark], ['credentials', 'Field credentials', KeyRound], ['attendance', 'Daily attendance', CalendarCheck], ['performance', 'Performance tracking', ChartNoAxesCombined], ['reports', 'Field reports', ClipboardList]] },
+  { name: 'Documents & Pay', links: [['offers', 'Offer letters', FileText], ['agreements', 'Agreements', FileSignature], ['payslips', 'Payslips', Receipt], ['experience', 'Experience letters', FileBadge2], ['letterhead', 'Official Letterhead', FileText]] },
+  { name: 'Operations', links: [['government', 'Government projects', Landmark], ['credentials', 'TL / ASM Credentials', KeyRound], ['attendance', 'Daily attendance', CalendarCheck], ['performance', 'Performance tracking', ChartNoAxesCombined], ['reports', 'Jio Fiber & GPay Reports', ClipboardList]] },
   { name: 'Administration', links: [['staff-access', 'Staff access', ShieldCheck], ['templates', 'Document wording', FilePenLine], ['audit', 'Activity log', History]] },
 ] as const;
 const allLinks = groups.flatMap(group => [...group.links]);
@@ -39,19 +43,21 @@ const offerStatus: Record<Offer['state'], string> = {
 };
 const displayDate = (date: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(date));
 
-function Brand() {
-  return <div className="brand"><img src="/brand/logo-mark.webp" alt="" width="34" height="34"/><span>A&amp;H Solutions</span></div>;
+function Brand({ onSignIn = false }: { onSignIn?: boolean }) {
+  return <div className="brand"><img src={onSignIn ? "/brand/sign-in-logo.webp" : "/brand/logo-mark.webp"} alt="" width="34" height="34"/><span>A&amp;H Solutions</span></div>;
 }
 
 function Login({ user, message }: { user: User | null; message: string }) {
   const [error, setError] = useState('');
   const [resetting, setResetting] = useState(false);
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!auth) return;
     const fields = new FormData(event.currentTarget);
+    setPasswordVisible(false);
     setError(''); setNotice('');
     setBusy(true);
     try {
@@ -60,20 +66,26 @@ function Login({ user, message }: { user: User | null; message: string }) {
         await sendPasswordResetEmail(auth, email);
         setNotice('If this email has an account, you will receive a password setup link.');
       } else await signInWithEmailAndPassword(auth, email, String(fields.get('password')));
-    } catch {
-      if (resetting) setNotice('If this email has an account, you will receive a password setup link.');
-      else setError('Sign-in failed. Check your staff credentials and try again.');
+    } catch (failure) {
+      if (failure instanceof FirebaseError && failure.code === 'auth/network-request-failed') {
+        setError(usesLocalAuth
+          ? 'Could not reach the local sign-in emulator. Make sure it is running and try again.'
+          : 'Could not reach the sign-in service. Check your connection and try again.');
+      } else if (resetting) setNotice('If this email has an account, you will receive a password setup link.');
+      else setError(usesLocalAuth
+        ? 'Sign-in failed. Check your local demo email and password.'
+        : 'Sign-in failed. Check your staff credentials and try again.');
     }
     finally { setBusy(false); }
   }
   return <main className="sign-in">
     <div className="sign-in-brand">
-      <Brand/>
-      <div className="sign-in-lockup" aria-hidden="true">
+      <Brand onSignIn/>
+      <div className="sign-in-lockup">
         <div className="sign-in-mark">
-          <img src="/brand/document-logo.png" alt="" width="1000" height="562"/>
+          <img src="/brand/sign-in-logo.webp" alt="A&H Solutions" width="1200" height="675"/>
         </div>
-        <p>A&amp;H SOLUTIONS</p>
+        <p>Connecting Businesses. Empowering Growth.</p>
       </div>
       <div className="sign-in-intro">
         <p className="eyebrow">Staff portal</p>
@@ -89,12 +101,24 @@ function Login({ user, message }: { user: User | null; message: string }) {
           user ? <><p role={message ? 'alert' : 'status'}>{message || 'Checking staff access…'}</p><button className="button" onClick={() => void signOut(auth!)}>Sign out</button></> :
           <form onSubmit={submit}>
             {resetting && <p className="login-help">Enter your work email to request a password setup link.</p>}
+            {usesLocalAuth && <p className="login-help">Local preview uses demo accounts. Use your staff account on the live dashboard.</p>}
             <label>Work email<input name="email" type="email" required autoComplete="username"/></label>
-            {!resetting && <label>Password<input name="password" type="password" required autoComplete="current-password"/></label>}
+            {!resetting && <div className="login-password">
+              <label htmlFor="login-password">Password</label>
+              <div className="login-password-input">
+                <input id="login-password" name="password" type={passwordVisible ? 'text' : 'password'} required autoComplete="current-password"/>
+                <button type="button" className="login-password-toggle" aria-controls="login-password"
+                  aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+                  onClick={() => setPasswordVisible(visible => !visible)}>
+                  {passwordVisible ? <EyeOff size={18} aria-hidden="true"/> : <Eye size={18} aria-hidden="true"/>}
+                </button>
+              </div>
+            </div>}
+            {message && <p role="status" className="login-help">{message}</p>}
             {error && <p role="alert" className="error">{error}</p>}
             {notice && <p role="status">{notice}</p>}
             <button className="button primary" disabled={busy}>{resetting ? 'Send password setup link' : 'Sign in'} <ArrowUpRight size={17} aria-hidden="true"/></button>
-            <button type="button" className="text-link" onClick={() => { setResetting(!resetting); setNotice(''); setError(''); }}>
+            <button type="button" className="text-link" onClick={() => { setResetting(!resetting); setPasswordVisible(false); setNotice(''); setError(''); }}>
               {resetting ? 'Back to sign-in' : 'Set or reset your password'}
             </button>
           </form>}
@@ -103,11 +127,14 @@ function Login({ user, message }: { user: User | null; message: string }) {
   </main>;
 }
 
+type PortalSession = Staff & { heldSections?: readonly string[] };
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [staff, setStaff] = useState<Staff | null>(null);
+  const [staff, setStaff] = useState<PortalSession | null>(null);
   const [error, setError] = useState('');
   const [initializing, setInitializing] = useState(Boolean(auth));
+  const [sessionNotice, setSessionNotice] = useState('');
   useEffect(() => {
     if (!auth) return;
     let subscription = 0;
@@ -117,17 +144,35 @@ export function App() {
       setStaff(null);
       setError('');
       setInitializing(false);
-      if (next) void api<Staff>(next, '/session').then(result => {
+      if (next) setSessionNotice('');
+      if (next) void api<PortalSession>(next, '/session').then(result => {
         if (version === subscription) setStaff(result);
-      }).catch(failure => {
-        if (version === subscription) setError(failure.message);
+      }).catch(async failure => {
+        if (version !== subscription) return;
+        if (usesLocalAuth && failure instanceof FirebaseError && failure.code === 'auth/invalid-refresh-token') {
+          try {
+            await signOut(auth!);
+            setSessionNotice('Your local session expired. Sign in again with a demo account.');
+          } catch {
+            if (version === subscription) setError('Your local session expired. Sign out and sign in again.');
+          }
+        } else setError(failure.message);
       });
     });
     return () => { subscription++; unsubscribe(); };
   }, []);
-  if (initializing) return <div className="starting" role="status">Checking sign-in…</div>;
+  if (initializing) return <main className="sign-in-loading">
+    <section className="sign-in-loading-panel" aria-labelledby="sign-in-loading-title">
+      <Brand onSignIn/>
+      <div className="sign-in-loading-content" role="status">
+        <h1 id="sign-in-loading-title">Checking your session</h1>
+        <p>Getting the staff portal ready.</p>
+        <div className="sign-in-loading-track" aria-hidden="true"><span/></div>
+      </div>
+    </section>
+  </main>;
   return <>
-    {user && staff ? <Workspace key={user.uid} user={user} staff={staff}/> : <Login user={user} message={error}/>}
+    {user && staff ? <Workspace key={user.uid} user={user} staff={staff}/> : <Login user={user} message={user ? error : sessionNotice}/>}
     <UpdateNotice/>
   </>;
 }
@@ -140,7 +185,7 @@ function currentSection() {
 /** True when the address asks for the create form, for example #offers?new=1, even on a fresh page load. */
 const asksForNew = (key: string) => currentSection() === key && new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('new') === '1';
 
-function Workspace({ user, staff }: { user: User; staff: Staff }) {
+function Workspace({ user, staff }: { user: User; staff: PortalSession }) {
   const [section, setSection] = useState(currentSection);
   const [sectionQuery, setSectionQuery] = useState(() => window.location.hash.split('?')[1] ?? '');
   const [drawer, setDrawer] = useState(false);
@@ -151,30 +196,60 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
   const [archived, setArchived] = useState<ModuleRecord | null>(null);
   const [profile, setProfile] = useState<Employee | null>(null);
   const [editEmployee, setEditEmployee] = useState(false);
+  const [onboardingProjects, setOnboardingProjects] = useState<ModuleOptions['projects']>([]);
+  const [onboardingProjectId, setOnboardingProjectId] = useState('');
   const [createEmployee, setCreateEmployee] = useState(() => asksForNew('employees'));
+  const [offerEmployee, setOfferEmployee] = useState<Employee | null>(null);
+  const [offerIssueDate, setOfferIssueDate] = useState('');
+  function prepareOffer(employee: Employee, issueDate = businessDate()) {
+    setOfferEmployee(employee);
+    setOfferIssueDate(issueDate);
+    window.location.hash = '#offers?new=1';
+  }
   const [createOffer, setCreateOffer] = useState(() => asksForNew('offers'));
   const [query, setQuery] = useState('');
+  const [employeeRevision, setEmployeeRevision] = useState(0);
+  const [employeeModel, setEmployeeModel] = useState('');
+  const [employeeStatus, setEmployeeStatus] = useState('');
+  const [additionalEmployees, setAdditionalEmployees] = useState<{ key: string; items: Employee[]; next: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pdf, setPdf] = useState<string | null>(null);
   const canRead = staff.role === 'admin' || staff.role === 'hr';
-  // Sections listed in shared/release.ts show "Coming soon" to everyone. Your own computer opens everything (VITE_SHOW_ALL_SECTIONS=1 in .env.development.local).
-  const held: string[] = import.meta.env.VITE_SHOW_ALL_SECTIONS === '1' ? [] : comingSoon;
+  const held = staff.heldSections ?? comingSoon;
   const isSoon = (key: string) => held.includes(key);
-  const employeeSearch = useSearch<Employee>(user, '/employees', section === 'employees' ? query : '');
+  const canAssignOnboardingProject = staff.role === 'admin' && !isSoon('projects');
+  useEffect(() => {
+    if (!createEmployee || section !== 'employees' || !canAssignOnboardingProject) return;
+    let active = true;
+    void api<ModuleOptions>(user, '/modules/projects/options').then(result => {
+      if (active) setOnboardingProjects(result.projects.filter(project => project.module === 'projects'));
+    }).catch(failure => { if (active) setError((failure as Error).message); });
+    return () => { active = false; };
+  }, [user, section, createEmployee, canAssignOnboardingProject]);
+
+  const employeeParams = new URLSearchParams();
+  if (employeeModel) employeeParams.set('model', employeeModel);
+  if (employeeStatus) employeeParams.set('status', employeeStatus);
+  const employeePath = employeeParams.size ? '/employees?' + employeeParams : '/employees';
+  const employeeSearch = useSearch<Employee>(user, employeePath, section === 'employees' ? query : '', section === 'employees' && employeeParams.size > 0, employeeRevision);
+  const employeeSearchKey = JSON.stringify([employeePath, query.trim(), employeeRevision]);
+  const employeeSearchPage = additionalEmployees?.key === employeeSearchKey ? additionalEmployees : null;
   const offerSearch = useSearch<Offer>(user, '/offers', section === 'offers' && !new URLSearchParams(sectionQuery).get('queue') ? query : '');
 
   useEffect(() => {
     let accepted = window.location.hash;
     const update = () => {
-      if (unsavedWording.current && window.location.hash.split('?')[0] !== '#templates') {
+      if (unsavedWording.current && window.location.hash !== accepted) {
         if (!window.confirm('You have unsaved changes to document wording. Leave without saving?')) { window.history.replaceState(null, '', accepted); return; }
         unsavedWording.current = false;
       }
       accepted = window.location.hash;
       const next = currentSection(), nextQuery = window.location.hash.split('?')[1] ?? '';
       const wantsNew = new URLSearchParams(nextQuery).get('new') === '1';
+      if (next !== 'offers') setOfferEmployee(null);
+      if (next !== 'employees') setOnboardingProjectId('');
       setSection(next); setSectionQuery(nextQuery); setEditEmployee(false); setQuery(''); setSelected(null); setArchived(null); setProfile(null);
       setCreateEmployee(wantsNew && next === 'employees'); setCreateOffer(wantsNew && next === 'offers'); setDrawer(false);
     };
@@ -192,6 +267,7 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
   const reload = useCallback(async () => {
     if (!canRead) { setLoading(false); return; }
     setLoading(true);
+    setAdditionalEmployees(null);
     setError('');
     try {
       // A section that is held back refuses its data; that is expected, so it simply loads as empty.
@@ -201,7 +277,7 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
         quiet(api<PageResult<Employee>>(user, '/employees'), none as PageResult<Employee>), quiet(api<PageResult<Offer>>(user, '/offers'), none as PageResult<Offer>),
         quiet(api<PageResult<Offer>>(user, '/offers?queue=review'), none as PageResult<Offer>),
       ]);
-      setEmployees(employeeResults); setOffers(offerResults); setReview(reviewResults.items);
+      setEmployees(employeeResults); setEmployeeRevision(value => value + 1); setOffers(offerResults); setReview(reviewResults.items);
     } catch (failure) { setError((failure as Error).message); }
     finally { setLoading(false); }
   }, [user, canRead]);
@@ -227,7 +303,7 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
     const data = Object.fromEntries(new FormData(event.currentTarget));
     await run(async () => {
       const offer = await api<Offer>(user, '/offers', data);
-      setCreateOffer(false); setSelected(offer); await reload();
+      setCreateOffer(false); setOfferEmployee(null); setSelected(offer); await reload();
     });
   }
   async function action(offer: Offer, name: OfferAction) {
@@ -253,12 +329,40 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
     });
   }
 
+  async function loadMoreEmployeeMatches(cursor: string) {
+    await run(async () => {
+      const params = new URLSearchParams(employeeParams);
+      params.set('q', query.trim());
+      params.set('cursor', cursor);
+      const result = await api<PageResult<Employee>>(user, '/employees?' + params);
+      setAdditionalEmployees(previous => ({
+        key: employeeSearchKey,
+        items: [...(previous?.key === employeeSearchKey ? previous.items : []), ...result.items],
+        next: result.next,
+      }));
+    });
+  }
+
   const title = allLinks.find(([key]) => key === section)?.[1] ?? 'Overview';
-  const localEmployees = employees.items.filter(employee => `${employee.name} ${employee.code} ${employee.title}`.toLowerCase().includes(query.toLowerCase()));
+  const localEmployees = employees.items.filter(employee => `${employee.name} ${employee.code} ${employee.title} ${employee.project} ${employee.manager}`.toLowerCase().includes(query.toLowerCase()));
+  const initialTemplateDoc = new URLSearchParams(sectionQuery).get('doc') === 'agreement' ? 'agreement' : 'offer';
   const isOfferQueue = new URLSearchParams(sectionQuery).get('queue') === 'review';
   const localOffers = (isOfferQueue ? review : offers.items).filter(offer => `${offer.employee.name} ${offer.employee.code} ${offerStatus[offer.state]}`.toLowerCase().includes(query.toLowerCase()));
-  const filteredEmployees = employeeSearch?.items ?? localEmployees;
+  const filteredEmployees = employeeSearch
+    ? [...(employeeSearch.items ?? []), ...(employeeSearchPage?.items ?? [])]
+    : localEmployees;
+  const nextEmployeeMatch = employeeSearchPage ? employeeSearchPage.next : employeeSearch?.more;
+  const employeesPending = loading || Boolean(employeeSearch && !employeeSearch.items && !employeeSearch.failed);
   const filteredOffers = offerSearch?.items ?? localOffers;
+
+  const mobileLinks = [
+    { key: 'overview', label: 'Home', Icon: LayoutDashboard },
+    ...([{ key: 'attendance', label: 'Attendance', Icon: CalendarCheck },
+      { key: 'reports', label: 'Reports', Icon: ClipboardList },
+      { key: 'payslips', label: 'Payslips', Icon: Receipt },
+      { key: 'projects', label: 'Projects', Icon: BriefcaseBusiness }] as const)
+      .filter(({ key }) => !held.includes(key) && canReadModule(key, staff.role, staff.uid)).slice(0, 2),
+  ];
 
   return <div className="workspace">
     <a className="skip-link" href="#main-content">Skip to content</a>
@@ -266,20 +370,28 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
       <div className="side-top"><Brand/><button className="icon-button drawer-close" aria-label="Close navigation" onClick={() => setDrawer(false)}><X size={19}/></button></div>
       <nav aria-label="Main sections">{groups.filter(group => group.name !== 'Administration' || staff.role === 'admin').map(group => <div className="nav-group" key={group.name}>
         <p>{group.name}</p>
-        {group.links.map(([key, name, Icon]) => <a href={`#${key}`} key={key} aria-current={key === section ? 'page' : undefined} onClick={() => setDrawer(false)}><Icon size={17}/><span>{name}</span>{held.includes(key) && <span className="soon-tag" title="Coming soon">Soon</span>}</a>)}
+        {group.links.filter(([key]) => key === 'letterhead' ? ['admin', 'hr'].includes(staff.role) : !isFieldLeader(staff) || key === 'overview' || (isModule(key) && canReadModule(key, staff.role, staff.uid))).map(([key, name, Icon]) => <a href={`#${key}`} key={key} aria-current={key === section ? 'page' : undefined} onClick={() => setDrawer(false)}><Icon size={17}/><span>{name}</span>{held.includes(key) && <span className="soon-tag" title="Coming soon">Soon</span>}</a>)}
       </div>)}</nav>
+      <section className="sidebar-account" aria-label="Signed-in account">
+        <div><strong>{staff.displayName}</strong><small>{roleNames[staff.role]}</small></div>
+        <button className="button sidebar-sign-out" onClick={() => void signOut(auth!)}><LogOut size={14} aria-hidden="true"/> Sign Out</button>
+      </section>
       <div className="side-footer">A&amp;H <span> / </span>Staff portal</div>
     </aside>
+    {!drawer && <nav className="mobile-dock" aria-label="Quick navigation">
+      {mobileLinks.map(({ key, label, Icon }) => <a key={key} href={'#' + key} aria-current={section === key ? 'page' : undefined}>
+        <Icon size={19} aria-hidden="true"/><span>{label}</span>
+      </a>)}
+      <button type="button" onClick={() => setDrawer(true)}><Menu size={19} aria-hidden="true"/><span>Menu</span></button>
+    </nav>}
     {drawer && <button className="drawer-backdrop" aria-label="Close navigation" onClick={() => setDrawer(false)}/>}
     <div className="work-area">
       <header className="topbar">
-        <div className="location"><button className="icon-button open-drawer" aria-label="Open navigation" onClick={() => setDrawer(true)}><Menu size={20}/></button><span>Staff portal</span><span className="slash">/</span><strong>{title}</strong></div>
+        <div className="location"><img className="mobile-top-logo" src="/brand/logo-mark.webp" alt="" width="28" height="28"/><span>Staff portal</span><span className="slash">/</span><strong>{title}</strong></div>
         <div className="identity"><div className="initial" aria-hidden="true">{staff.displayName.charAt(0)}</div><div><strong>{staff.displayName}</strong><small>{roleNames[staff.role]}</small></div><button className="icon-button" aria-label="Sign out" onClick={() => void signOut(auth!)}><LogOut size={18}/></button></div>
       </header>
       <main id="main-content" className="content">
-        {section !== 'overview' && <div className="page-head"><div><p className="eyebrow">HR &amp; Operations</p><h1>{title}</h1></div>
-          {canRead && !isSoon('employees') && section === 'employees' && <button className="button primary" onClick={() => { setCreateEmployee(true); setProfile(null); }}><Plus size={18}/> Add employee</button>}
-          {canRead && !isSoon('offers') && section === 'offers' && <button className="button primary" onClick={() => { setCreateOffer(true); setSelected(null); }}><Plus size={18}/> New offer letter</button>}
+        {section !== 'overview' && section !== 'projects' && section !== 'employees' && section !== 'offers' && section !== 'agreements' && section !== 'experience' && section !== 'letterhead' && section !== 'payslips' && section !== 'performance' && (section !== 'government' || sectionQuery === 'records=1') && <div className={section === 'attendance' ? 'page-head attendance-page-head' : 'page-head'}><div><p className="eyebrow">HR &amp; Operations</p><h1>{title}</h1></div>
         </div>}
         {error && <div className="error" role="alert">{error} <button onClick={() => void reload()}>Refresh records</button></div>}
         {section === 'overview' && <Overview user={user} staff={staff} soon={held} offersInReview={review} offersLoading={loading && canRead} onNavigate={hash => { window.location.hash = hash; }}
@@ -290,49 +402,116 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
         {ready.has(section) && section !== 'overview' && !canRead && <p role="alert" className="error">This register is restricted to HR staff and administrators.</p>}
         {isSoon(section) && <ComingSoon title={title}/>}
         {section === 'employees' && canRead && !isSoon('employees') && <>
-          {createEmployee && <EmployeeForm onCancel={() => setCreateEmployee(false)} onSave={async fields => {
-            const saved = await api<Employee>(user, '/employees', fields);
-            setCreateEmployee(false); setProfile(saved); await reload();
+          <div className="module-intro employee-intro"><div><h1>Employees &amp; Onboarding</h1>
+            <p>Add personnel records, configure On-Roll or Target-Based pay, and prepare offer letters.</p></div>
+            <button className="button primary" onClick={() => { setCreateEmployee(true); setProfile(null); }}><UserPlus size={17}/> Add Employee</button>
+          </div>
+          {createEmployee && <EmployeeForm canDraftOffer={!isSoon('offers')}
+            projects={canAssignOnboardingProject ? onboardingProjects : undefined}
+            selectedProjectId={onboardingProjectId} onProjectChange={setOnboardingProjectId}
+            addProjectHref={canAssignOnboardingProject ? '#projects?new=1' : undefined}
+            onCancel={() => { setCreateEmployee(false); setOnboardingProjectId(''); }} onSave={async (fields, openOffer, issueDate) => {
+            const saved = await api<Employee>(user, '/employees', { ...fields, offerLetterDate: issueDate });
+            setCreateEmployee(false); setOnboardingProjectId(''); setProfile(saved);
+            if (openOffer && saved.status === 'Active') window.location.hash = '#offers';
+            await reload();
           }}/>}
           {profile && editEmployee && <EmployeeForm key={profile.id} employee={profile} onCancel={() => setEditEmployee(false)} onSave={async fields => {
             const saved = await api<Employee>(user, '/employees/' + profile.id, { ...fields, revision: profile.revision ?? null });
             setProfile(saved); setEditEmployee(false); await reload();
           }}/>}
-          {profile && !editEmployee && <section className="panel">
-            <header className="panel-title"><div><h2>{profile.name}</h2><p>{profile.code} · {profile.title} · {profile.department}</p></div><button className="icon-button" aria-label="Close employee profile" onClick={() => setProfile(null)}><X size={19}/></button></header>
-            <dl className="details"><div><dt>Project</dt><dd>{profile.project}</dd></div><div><dt>Joined</dt><dd>{displayDate(profile.joiningDate)}</dd></div><div><dt>Monthly compensation</dt><dd>₹{formatMoney(compensationSummary(profile.compensation).monthlyTotal)}</dd></div></dl>
-            <div className="record-actions"><button type="button" className="button" onClick={() => setEditEmployee(true)}>Edit employee</button></div>
-            <EmployeeHistory key={profile.id} user={user} employee={profile}/>
-            <header className="panel-title"><h2>Issued Documents</h2></header>
-            <IssuedDocuments user={user} employeeId={profile.id} onOpen={setSelected} onOpenArchive={setArchived}/>
-          </section>}
-          <EmployeeTools user={user} onChanged={reload}/>
-          <section className="panel">
-            <header className="panel-title"><h2>Employee directory</h2><label className="search"><Search size={17}/><input aria-label="Search employees" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name, code or title"/></label></header>
-            {loading && !employees.items.length ? <SkeletonTable columns={4}/> : filteredEmployees.length > 0 && <div className="table-wrap stack"><table><thead><tr><th scope="col">Employee</th><th scope="col">Department</th><th scope="col">Location</th><th scope="col">Status</th></tr></thead><tbody>{filteredEmployees.map(employee => <tr key={employee.id}>
-              <td data-label="Employee"><button className="table-link" onClick={() => { setEditEmployee(false); setProfile(employee); }}>{employee.name}</button><small>{employee.code} · {employee.title}</small></td><td data-label="Department">{employee.department}</td><td data-label="Location">{employee.location}</td><td data-label="Status"><span className="status">{employee.status}</span></td>
-            </tr>)}</tbody></table></div>}
-            {!filteredEmployees.length && !loading && (query.trim()
-              ? <Empty icon={Search} title={`No employees match “${query.trim()}”`} hint="Check the spelling, or search by employee code."><button className="button" onClick={() => setQuery('')}>Clear search</button></Empty>
-              : <Empty icon={Users} title="No employees yet" hint="Add the first employee, or import a CSV file above."/>)}
-            {employeeSearch?.more && <p className="empty">Showing the first matches. Type more of the name or code to narrow them.</p>}
+          <div className="panel employee-directory-filters">
+              <label className="search"><Search size={17}/><input aria-label="Search employees" value={query} onChange={event => { setQuery(event.target.value); setAdditionalEmployees(null); }} placeholder="Search by ID, name, designation, project, or manager"/></label>
+              <div className="employee-model-filter" role="group" aria-label="Compensation model filter">
+                {[['', 'All Models'], ['fixed', 'On-Roll'], ['target', 'Target-Based']].map(([value, label]) =>
+                  <button type="button" key={label} aria-pressed={employeeModel === value}
+                    onClick={() => { setEmployeeModel(value); setAdditionalEmployees(null); }}>{label}</button>)}
+              </div>
+              <select aria-label="Employment status filter" value={employeeStatus} onChange={event => { setEmployeeStatus(event.target.value); setAdditionalEmployees(null); }}>
+                <option value="">All statuses</option><option>Active</option><option>On leave</option><option>Inactive</option>
+              </select>
+            </div>
+          <section className="panel employee-directory-panel" aria-label="Employee directory">
+            {employeesPending && !filteredEmployees.length ? <SkeletonTable columns={6}/> : filteredEmployees.length > 0 && <div className="table-wrap stack"><table className="employee-directory"><thead><tr>
+              <th scope="col">Employee</th><th scope="col">Role &amp; manager</th><th scope="col">Assigned project</th><th scope="col">Salary layout</th><th scope="col">Status</th><th scope="col">Actions</th>
+            </tr></thead><tbody>{filteredEmployees.map(employee => {
+              const compensation = employee.compensation;
+              const pay = compensationSummary(compensation);
+              return <tr key={employee.id}>
+                <td data-label="Employee"><button className="table-link" onClick={() => { setEditEmployee(false); setProfile(employee); }}>{employee.name}</button><small>{employee.code}{employee.phone && ' · ' + employee.phone}</small></td>
+                <td data-label="Role & manager">{employee.title}<small>Mgr: {employee.manager}</small></td>
+                <td data-label="Assigned project"><span className="employee-project-pill">{employee.project}</span></td>
+                <td data-label="Salary layout">{compensation.model === 'target' ? 'Target-Based' : 'On-Roll'}<small>{compensation.model === 'target'
+                  ? `₹${formatMoney(compensation.base)} base + ₹${formatMoney(pay.monthlyIncentive)} incentive · ${compensation.monthlyTarget} target (${pay.probationTarget} at 80%)`
+                  : `₹${formatMoney(pay.monthlyFixed)} monthly gross`}</small></td>
+                <td data-label="Status"><span className="status">{employee.status}</span></td>
+                <td data-label="Actions"><div className="employee-row-actions">
+                  {employee.status === 'Active' && !isSoon('offers') && <button className="button employee-offer-action" onClick={() => prepareOffer(employee)}><FileText size={14}/> Offer Letter</button>}
+                  <button className="icon-button" title="View employee" aria-label={`View ${employee.name}`} onClick={() => { setCreateEmployee(false); setEditEmployee(false); setProfile(employee); }}><Eye size={16}/></button>
+                  <button className="icon-button" title="Edit employee" aria-label={`Edit ${employee.name}`} onClick={() => { setCreateEmployee(false); setProfile(employee); setEditEmployee(true); }}><Pencil size={16}/></button>
+                </div></td>
+              </tr>;
+            })}</tbody></table></div>}
+            {!filteredEmployees.length && !employeesPending && !employeeSearch?.failed && (query.trim() || employeeParams.size
+              ? <Empty icon={Search} title="No employees match" hint="Try a different search or clear the filters."><button className="button" onClick={() => { setQuery(''); setEmployeeModel(''); setEmployeeStatus(''); setAdditionalEmployees(null); }}>Clear filters</button></Empty>
+              : <Empty icon={Search} title="No employees yet" hint="Add the first employee, or import a CSV file below."/>)}
+            {nextEmployeeMatch && <button className="button more" disabled={busy} onClick={() => void loadMoreEmployeeMatches(nextEmployeeMatch)}>Load more matches</button>}
             {employeeSearch?.failed && <p className="error" role="alert">{employeeSearch.failed}</p>}
             {!employeeSearch && employees.next && <button className="button more" disabled={busy} onClick={() => void loadMore('employees')}>Load more</button>}
           </section>
+          {profile && !editEmployee && <EmployeeProfileCard key={profile.id} user={user} employee={profile}
+            onClose={() => setProfile(null)} onEdit={() => setEditEmployee(true)}
+            onPrepareOffer={profile.status === 'Active' && !isSoon('offers') ? () => prepareOffer(profile) : undefined}
+            onOpen={setSelected} onOpenArchive={setArchived}/>}
+          <EmployeeTools user={user} onChanged={reload}/>
+          {staff.role === 'admin' && !isSoon('credentials') && <section className="panel">
+            <header className="panel-title">
+              <div><h2>Team Leader &amp; Area Sales Manager access</h2><p>Provision field accounts and manage their project access.</p></div>
+              <a className="button" href="#credentials">Manage field credentials</a>
+            </header>
+          </section>}
         </>}
         {section === 'offers' && canRead && !isSoon('offers') && <>
+          <header className="offer-center-header">
+            <div><h1>Offer Letters Center</h1><p>Create offer letters, preview documents, and download PDFs.</p></div>
+            <div className="offer-center-controls">
+              <label className="search"><Search size={16}/><input aria-label="Search offers" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search employee or ID"/></label>
+              <button className="button primary" onClick={() => { setOfferEmployee(null); setCreateOffer(true); setSelected(null); }}><Plus size={16}/> New offer letter</button>
+            </div>
+          </header>
           {createOffer && <form onSubmit={draft} className="record-form"><h2>Draft an offer letter</h2><div className="form-grid">
-            <label>Employee<EmployeePicker user={user} name="employeeId"/></label>
-            <label>Letter date<input name="letterDate" type="date" required defaultValue={businessDate()}/></label>
+            <label>Employee{offerEmployee ? <><input type="hidden" name="employeeId" value={offerEmployee.id}/><input readOnly value={offerEmployee.name + ' · ' + offerEmployee.code}/></> : <EmployeePicker user={user} name="employeeId"/>}</label>
+            <label>Letter date<input name="letterDate" type="date" required defaultValue={offerEmployee ? offerIssueDate : businessDate()}/></label>
           </div>
-            <div className="actions"><button className="button primary" disabled={busy}>Create draft</button><button type="button" className="button" onClick={() => setCreateOffer(false)}>Cancel</button></div>
+            <div className="actions"><button className="button primary" disabled={busy}>Create draft</button><button type="button" className="button" onClick={() => { setCreateOffer(false); setOfferEmployee(null); }}>Cancel</button></div>
           </form>}
-          <section className="panel"><header className="panel-title"><h2>Offer letter register</h2><label className="search"><Search size={17}/><input aria-label="Search offers" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name or code"/></label></header>
-            {loading && !offers.items.length ? <SkeletonTable columns={4}/> : filteredOffers.length > 0 && <div className="table-wrap stack"><table><thead><tr><th scope="col">Employee</th><th scope="col">Letter date</th><th scope="col">Status</th><th scope="col">Document</th></tr></thead><tbody>
-              {filteredOffers.map(offer => <tr key={offer.id} data-offer-id={offer.id}><td data-label="Employee"><strong>{offer.employee.name}</strong><small>{offer.employee.code} · {offer.employee.title}</small></td><td data-label="Letter date">{displayDate(offer.letterDate)}</td><td data-label="Status"><span className={`status ${offer.state}`}>{offer.state === 'issued' ? documentStatus(offer) : offerStatus[offer.state]}</span></td><td data-label="Document"><button className="table-link" onClick={() => setSelected(offer)}>Open offer <ArrowUpRight size={14}/></button></td></tr>)}
-            </tbody></table></div>}
+          <section aria-label="Offer letter register">
+            {loading && !offers.items.length ? <SkeletonTable columns={4}/> : filteredOffers.length > 0 && <div className="offer-card-grid">
+              {filteredOffers.map(offer => {
+                const { employee } = offer;
+                const compensation = employee.compensation;
+                const targetBased = compensation.model === 'target';
+                const status = offer.localReference ? 'Sample' : offer.state === 'issued' ? documentStatus(offer) : offerStatus[offer.state];
+                const date = offer.issuedAt ?? offer.letterDate;
+                return <article className="panel offer-card" key={offer.id} data-offer-id={offer.id}>
+                  <div className="offer-card-meta"><span className="offer-card-code">{employee.code}</span>
+                    <span className={`status ${offer.state}`}>{status}</span></div>
+                  <h2>{employee.name}</h2>
+                  <p>{employee.title}</p>
+                  <dl>
+                    <div><dt>Project</dt><dd>{employee.project}</dd></div>
+                    <div><dt>Manager</dt><dd>{employee.manager}</dd></div>
+                    <div><dt>{offer.issuedAt || offer.localReference ? 'Issue date' : 'Letter date'}</dt><dd><time dateTime={date}>{displayDate(date)}</time></dd></div>
+                    <div><dt>Compensation</dt><dd>{targetBased ? 'Target-Based' : 'On-Roll'}<small>{targetBased
+                      ? `₹${formatMoney(compensation.base)} base + ₹${formatMoney(compensation.incentive)} incentive`
+                      : `₹${formatMoney(compensationSummary(compensation).monthlyFixed)} monthly gross`}</small></dd></div>
+                  </dl>
+                  <button className="button offer-card-open" onClick={() => setSelected(offer)}><FileText size={16}/> Open offer letter</button>
+                </article>;
+              })}
+            </div>}
             {!filteredOffers.length && !loading && (query.trim()
-              ? <Empty icon={Search} title={`No offer letters match “${query.trim()}”`} hint="Check the spelling, or search by employee code."><button className="button" onClick={() => setQuery('')}>Clear search</button></Empty>
+              ? <Empty icon={Search} title={`No offer letters match “${query.trim()}”`} hint="Check the spelling, or search by employee ID."><button className="button" onClick={() => setQuery('')}>Clear search</button></Empty>
               : isOfferQueue ? <Empty icon={FileText} title="No offer letters are waiting" hint="Everything has been reviewed."/>
                 : <Empty icon={FileText} title="No offer letters yet" hint="Use “New offer letter” to draft the first one."/>)}
             {isOfferQueue && <div className="record-actions"><a href="#offers" className="text-link">View all offers</a></div>}
@@ -340,12 +519,17 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
             {!offerSearch && !isOfferQueue && offers.next && <button className="button more" disabled={busy} onClick={() => void loadMore('offers')}>Load more</button>}
           </section>
         </>}
-        {section === 'templates' && (staff.role === 'admin' ? <TemplateEditor user={user}/> : <p role="alert" className="error">Only administrators can change document wording.</p>)}
+        {section === 'letterhead' && !isSoon(section) && (['admin', 'hr'].includes(staff.role)
+          ? <OfficialLetterhead userId={user.uid}/>
+          : <p className="error" role="alert">Official Letterhead is available to administrators and HR.</p>)}
+        {section === 'templates' && (staff.role === 'admin' ? <TemplateEditor key={initialTemplateDoc} user={user} initialDoc={initialTemplateDoc}/> : <p role="alert" className="error">Only administrators can change document wording.</p>)}
         {section === 'audit' && (staff.role === 'admin' ? <AuditLog user={user}/> : <p role="alert" className="error">Only administrators can view the activity log.</p>)}
         {section === 'staff-access' && (staff.role === 'admin'
           ? <Suspense fallback={<SkeletonTable columns={4}/>}><StaffAccess user={user}/></Suspense>
           : <p role="alert" className="error">Only administrators can manage staff access.</p>)}
-        {isModule(section) && !isSoon(section) && <ModuleRegister key={section + sectionQuery} module={section} user={user} staff={staff} queue={new URLSearchParams(sectionQuery).get('states') ?? ''}/>}
+        {section === 'reports' && !isSoon(section) && canReadModule('reports', staff.role, staff.uid) &&
+          <FieldReports key={sectionQuery} user={user} staff={staff} queue={new URLSearchParams(sectionQuery).get('states') ?? ''}/>}
+        {isModule(section) && section !== 'reports' && !isSoon(section) && <ModuleRegister key={section + sectionQuery} module={section === 'government' && sectionQuery !== 'records=1' && canReadModule('agreements', staff.role) ? 'agreements' : section} governmentOnly={section === 'government' && sectionQuery !== 'records=1' && canReadModule('agreements', staff.role)} user={user} staff={staff} openNewProject={section === 'projects' && new URLSearchParams(sectionQuery).get('new') === '1'} queue={new URLSearchParams(sectionQuery).get('states') ?? ''}/>}
         {archived && <ModuleDocument user={user} staff={staff} record={archived} onClose={() => setArchived(null)}/>}
         {selected && <DocumentViewer key={selected.id + (selected.voidedAt ?? '')} offer={selected} staff={staff} pdf={pdf} busy={busy} error={error} onClose={() => setSelected(null)} onAction={name => void action(selected, name)} onRevision={(name, reason) => void run(async () => {
           const result = await api<Offer | { discarded: true }>(user, '/offers/' + selected.id + '/revision', { action: name, reason });
@@ -357,28 +541,79 @@ function Workspace({ user, staff }: { user: User; staff: Staff }) {
   </div>;
 }
 
-function IssuedDocuments({ user, employeeId, onOpen, onOpenArchive }: {
-  user: User; employeeId: string; onOpen: (offer: Offer) => void; onOpenArchive: (record: ModuleRecord) => void;
+function EmployeeProfileCard({ user, employee, onOpen, onOpenArchive, onPrepareOffer, onClose, onEdit }: {
+  user: User; employee: Employee; onOpen: (offer: Offer) => void; onOpenArchive: (record: ModuleRecord) => void;
+  onPrepareOffer?: () => void; onClose: () => void; onEdit: () => void;
 }) {
   const [archive, setArchive] = useState<{ items: Offer[]; documents: ModuleRecord[] } | null>(null);
   const [error, setError] = useState('');
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    card.current?.focus({ preventScroll: true });
+    card.current?.scrollIntoView({ block: 'start' });
+  }, []);
   useEffect(() => {
     let live = true;
-    setArchive(null); setError('');
-    void api<{ items: Offer[]; documents: ModuleRecord[] }>(user, `/employees/${employeeId}/documents`)
+    void api<{ items: Offer[]; documents: ModuleRecord[] }>(user, `/employees/${employee.id}/documents`)
       .then(result => { if (live) setArchive(result); }).catch(failure => { if (live) setError(failure.message); });
     return () => { live = false; };
-  }, [employeeId, user]);
-  if (error) return <p className="empty error" role="alert">{error}</p>;
-  if (!archive) return <p className="empty" role="status">Loading issued documents…</p>;
-  const entries = [
-    ...archive.items.map(item => ({ id: item.id, title: 'Offer letter', status: documentStatus(item), version: item.version ?? 1, issuedAt: item.issuedAt!, open: () => onOpen(item) })),
-    ...archive.documents.map(item => ({ id: item.id, title: moduleCatalog[item.module].title, status: documentStatus(item), version: item.version ?? 1, issuedAt: item.issuedAt!, open: () => onOpenArchive(item) })),
+  }, [employee.id, user]);
+
+  const issuedOffer = archive?.items.filter(item => item.issuedAt && !item.voidedAt && !item.supersededAt)
+    .sort((a, b) => b.issuedAt!.localeCompare(a.issuedAt!))[0];
+  const details = [
+    ['Phone', employee.phone], ['Emergency Contact', employee.emergencyContact],
+    ['Email', employee.email], ['Date of Birth', employee.dateOfBirth && displayDate(employee.dateOfBirth)],
+    ['Joining Date', displayDate(employee.joiningDate)], ['Issue Date', issuedOffer?.issuedAt && displayDate(issuedOffer.issuedAt)],
+    ['Location', employee.location], ['Reporting Manager', employee.manager],
+    ['Assigned Project', employee.project], ['Active Status', employee.status],
+  ];
+  const compensation = employee.compensation;
+  const pay = compensationSummary(compensation);
+  const inr = (value: number) => '₹' + (value / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const targetBased = compensation.model === 'target';
+  const amounts = targetBased ? [
+    ['Base Salary', inr(compensation.base)], ['Incentive (at 100%)', inr(pay.monthlyIncentive)],
+    ['Monthly Target', compensation.monthlyTarget + ' Activations'], ['80% Probation Threshold', pay.probationTarget + ' Activations'],
+  ] : [
+    ['Base Salary', inr(compensation.base)], ['Housing Allowance', inr(compensation.housing)],
+    ['Other Allowances', inr(compensation.allowances)], ['Monthly Gross', inr(pay.monthlyFixed)],
+  ];
+  const documents = [
+    ...(archive?.items ?? []).map(item => ({ id: item.id, title: 'Offer letter', status: documentStatus(item), version: item.version ?? 1, issuedAt: item.issuedAt!, open: () => onOpen(item) })),
+    ...(archive?.documents ?? []).map(item => ({ id: item.id, title: moduleCatalog[item.module].title, status: documentStatus(item), version: item.version ?? 1, issuedAt: item.issuedAt!, open: () => onOpenArchive(item) })),
   ].sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
-  return entries.length ? <ul className="queue">{entries.map(item => <li key={item.id} data-issued-id={item.id}>
-    <div><strong>{item.title}</strong><span>{item.status} · Version {item.version} · {displayDate(item.issuedAt)}</span></div>
-    <button className="table-link" onClick={item.open}>View PDF <ArrowUpRight size={14}/></button>
-  </li>)}</ul> : <p className="empty">No documents have been issued for this employee.</p>;
+  return <section ref={card} tabIndex={-1} className="panel employee-profile-card" aria-labelledby="employee-profile-name">
+    <header><div><span className="employee-profile-code">{employee.code}</span><h2 id="employee-profile-name">{employee.name}</h2>
+      <p>{employee.title} · {employee.project}</p></div>
+      <button className="icon-button" aria-label="Close employee profile" onClick={onClose}><X size={18}/></button>
+    </header>
+    <div className="employee-profile-body"><dl className="employee-profile-details">{details.map(([label, value]) =>
+      <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>
+    )}</dl>
+    <section className="employee-profile-pay" aria-label="Salary / Compensation Layout">
+      <h3>{targetBased ? 'Target-Based Pay' : 'On-Roll Pay'}</h3>
+      <div className="employee-profile-breakdown"><dl>{amounts.map(([label, value]) =>
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+      )}</dl>
+      {targetBased && <p>During the first month, 80% of target earns full base salary and 100% also earns the incentive. Below 80%, pay is prorated.</p>}</div>
+    </section></div>
+    <div className="employee-profile-actions">
+      {(issuedOffer || onPrepareOffer) && <button className="button primary" onClick={issuedOffer ? () => onOpen(issuedOffer) : onPrepareOffer}>
+        <FileText size={16}/>{issuedOffer ? 'Open Offer Letter' : 'Prepare Offer Letter'}
+      </button>}
+      <button className="button" onClick={onEdit}><Pencil size={16}/> Edit Details</button>
+    </div>
+    <details className="employee-profile-history"><summary>History &amp; Issued Documents</summary>
+      <EmployeeHistory user={user} employee={employee}/>
+      {error ? <p className="error" role="alert">{error}</p>
+        : !archive ? <p role="status">Loading issued documents…</p>
+        : documents.length ? <ul className="queue">{documents.map(item => <li key={item.id} data-issued-id={item.id}>
+          <div><strong>{item.title}</strong><span>{item.status} · Version {item.version} · {displayDate(item.issuedAt)}</span></div>
+          <button className="table-link" onClick={item.open}>View PDF <ArrowUpRight size={14}/></button>
+        </li>)}</ul> : <p>No documents have been issued for this employee.</p>}
+    </details>
+  </section>;
 }
 
 function DocumentViewer({ offer, staff, pdf, busy, error, onClose, onAction, onRevision }: {
@@ -387,16 +622,16 @@ function DocumentViewer({ offer, staff, pdf, busy, error, onClose, onAction, onR
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   useEffect(() => { if (dialog && !dialog.open) dialog.showModal(); }, [dialog]);
   const actions = [['submit', 'Submit for approval'], ['approve', 'Approve offer'], ['issue', offer.state === 'issuing' ? 'Retry issuance' : 'Issue offer']] as const;
-  return <dialog ref={setDialog} className="viewer" onClose={onClose} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header className="panel-title"><div><h2>Offer letter · {offer.employee.name}</h2><p>{offer.state === 'issued' ? documentStatus(offer) : offerStatus[offer.state]} · Version {offer.version ?? 1} · {displayDate(offer.letterDate)}</p></div><button className="icon-button" aria-label="Close document" onClick={onClose}><X size={20}/></button></header>
+  return <dialog ref={setDialog} className={`viewer offer-viewer${!pdf && !error ? " offer-viewer-loading" : ""}`} aria-labelledby="offer-preview-title" onClose={onClose} onCancel={event => { event.preventDefault(); onClose(); }}>
+    <header className="panel-title"><div><h2 id="offer-preview-title">Offer letter · {offer.employee.name}</h2><p>{offer.localReference ? 'Sample' : offer.state === 'issued' ? documentStatus(offer) : offerStatus[offer.state]} · Version {offer.version ?? 1} · {displayDate(offer.letterDate)}</p></div><button className="icon-button" aria-label="Close document" onClick={onClose}><X size={20}/></button></header>
     {error && <p className="error" role="alert">{error}</p>}
-    {pdf ? <iframe src={pdf} title={offer.state === 'issued' ? 'Issued PDF' : 'Draft PDF preview'}/> : !error && <p className="empty" role="status">Preparing PDF preview…</p>}
+    {pdf ? <iframe src={pdf} title={offer.state === 'issued' ? 'Issued PDF' : 'Draft PDF preview'}/> : !error && <div className="offer-preview-progress" role="status"><span className="offer-preview-spinner" aria-hidden="true"/><span>Loading PDF preview</span></div>}
     {(offer.voidReason || offer.revisionReason) && <p className="detail-alert">{offer.voidReason ? 'Void reason' : 'Revision reason'} · {offer.voidReason ?? offer.revisionReason}</p>}
-    {(offer.state === 'issued' || offer.state === 'draft' || offer.state === 'review') && staff.role === 'admin' && <DocumentRevision record={offer} busy={busy} onSubmit={onRevision}/>}
-    <footer className="viewer-footer">
-      {pdf && <a className="button" href={pdf} download={`AH-Offer-${offer.employee.code}-${offer.id.slice(0, 8)}.pdf`}>Download PDF</a>}
-      {offer.state !== 'issued' && actions.filter(([name]) => nextOfferState(offer.state, name, staff.role)).map(([name, label]) =>
+    {pdf && !offer.localReference && (offer.state === 'issued' || offer.state === 'draft' || offer.state === 'review') && staff.role === 'admin' && <DocumentRevision record={offer} busy={busy} onSubmit={onRevision}/>}
+    {pdf && <footer className="viewer-footer">
+      <a className="button" href={pdf} download={`AH-Offer-${offer.employee.code}-${offer.id.slice(0, 8)}.pdf`}>Download PDF</a>
+      {!offer.localReference && offer.state !== 'issued' && actions.filter(([name]) => nextOfferState(offer.state, name, staff.role)).map(([name, label]) =>
         <button className="button primary" key={name} disabled={busy || !pdf} onClick={() => onAction(name)}>{label}</button>)}
-    </footer>
+    </footer>}
   </dialog>;
 }

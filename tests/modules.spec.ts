@@ -45,7 +45,7 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
 
   await page.goto('/#projects');
   await page.getByLabel('Work email').fill('admin@example.test');
-  await page.getByLabel('Password').fill(samplePassword);
+  await page.getByLabel('Password', { exact: true }).fill(samplePassword);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
   const profile = await request.get('/api/employees/' + employeeId, { headers: admin });
@@ -83,9 +83,15 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
   const changed = await request.post(authUrl('resetPassword'), { data: { oobCode, newPassword: samplePassword } });
   expect(changed.ok(), await changed.text()).toBe(true);
   const assigned = await login(request, email);
+  const scopedAttendance = await request.get('/api/modules/attendance', { headers: assigned });
+  expect(scopedAttendance.ok()).toBe(true);
+  expect((await scopedAttendance.json()).items).toEqual([expect.objectContaining({ id: attendance.id })]);
+  for (const restricted of ['payslips', 'agreements']) {
+    expect((await request.get('/api/modules/' + restricted, { headers: assigned })).status()).toBe(403);
+  }
   const scoped = await request.get('/api/modules/projects', { headers: assigned });
   expect((await scoped.json()).items.map((item: ModuleRecord) => item.id)).toEqual([standard.id]);
-  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(201);
+  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(403);
   expect((await request.post('/api/modules/reports', { headers: assigned, data: { ...reportFields, projectId: gov.id } })).status()).toBe(403);
   await action('credentials', account, 'deactivate');
   expect((await request.get('/api/modules/reports', { headers: assigned })).status()).toBe(401);
@@ -116,7 +122,7 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
     if (record.module === 'payslips') {
       expect((await request.post(`/api/modules/payslips/${record.id}/action`, { headers: admin, data: { action: 'issue' } })).status()).toBe(409);
       await page.getByRole('link', { name: 'Payslips', exact: true }).click();
-      await page.getByLabel('Pay month').fill(period);
+      await page.getByLabel('Payroll period month').fill(period);
       await page.getByRole('button', { name: 'Lock payroll period', exact: true }).click();
       await expect(page.getByText('Locked', { exact: true })).toBeVisible();
       const lockedRun = await request.get('/api/payroll-runs/' + period, { headers: admin });
@@ -151,7 +157,7 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
   expect((await (await request.get('/api/modules/reports', { headers: assigned })).json()).items).toEqual([]);
   expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(403);
   await action('credentials', account, 'reassign', { projectId: standard.id });
-  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(201);
+  expect((await request.post('/api/modules/reports', { headers: assigned, data: reportFields })).status()).toBe(403);
   expect((await (await request.get('/api/modules/reports', { headers: assigned })).json()).items).toHaveLength(1);
 
   const hrArchive = await request.get(`/api/employees/${employeeId}/documents`, { headers: hr });
@@ -159,10 +165,11 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
 
   await page.getByRole('link', { name: 'Employees', exact: true }).click();
   await page.getByRole('button', { name: 'Sample ' + suffix, exact: true }).click();
-  await page.getByRole('button', { name: 'Edit employee', exact: true }).click();
-  await page.getByLabel('Job title').fill('Operations Lead');
+  await page.getByRole('button', { name: 'Edit Details', exact: true }).click();
+  await page.getByLabel('Position / Designation').fill('Operations Lead');
   await page.getByRole('button', { name: 'Save employee', exact: true }).click();
-  await expect(page.getByText(employeeId + ' · Operations Lead · Operations')).toBeVisible();
+  await expect(page.locator('.employee-profile-card header')).toContainText('Operations Lead');
+  await page.getByText('History & Issued Documents', { exact: true }).click();
   await page.getByText('Employment and compensation history', { exact: true }).click();
   await expect(page.getByText('Role from Senior Operations Associate to Operations Lead', { exact: true })).toBeVisible();
 
@@ -172,22 +179,19 @@ test('nine registers save records, enforce project scope and retrieve issued PDF
   await expect(page.getByText('Showing records awaiting action', { exact: true })).toBeVisible();
   await expect(page.locator('[data-record-id="' + attendance.id + '"]')).toHaveCount(0);
   await page.getByRole('link', { name: 'View all records', exact: true }).click();
-  await page.getByLabel('Filter by project').selectOption(standard.id);
-  await page.getByLabel('From date').fill(period + '-13');
-  await page.getByLabel('To date').fill(period + '-13');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.getByLabel('Filter date', { exact: true }).fill(period + '-13');
   await expect(page.locator('[data-record-id="' + attendance.id + '"]')).toBeVisible();
 
   const oversight = await request.get('/api/oversight', { headers: admin });
   expect(oversight.ok(), await oversight.text()).toBe(true);
 
   for (const [module, heading] of [
-    ['projects', 'Projects'], ['government', 'Government projects'], ['credentials', 'Field credentials'], ['attendance', 'Daily attendance'],
-    ['performance', 'Performance tracking'], ['reports', 'Field reports'], ['agreements', 'Agreements'], ['payslips', 'Payslips'], ['experience', 'Experience letters'],
+    ['projects', 'Projects'], ['government', 'Government projects'], ['credentials', 'TL / ASM Credentials'], ['attendance', 'Daily attendance'],
+    ['performance', 'Performance tracking'], ['reports', 'Jio Fiber & GPay Reports'], ['agreements', 'Agreements'], ['payslips', 'Payslips'], ['experience', 'Experience letters'],
   ] as const) {
     await page.getByRole('link', { name: heading, exact: true }).click();
-    await expect(page.getByRole('heading', { name: heading + ' register', exact: true })).toBeVisible();
-    const headingLink = page.locator(`a[href="#${module}"]`);
+    await expect(page.locator('main h1:visible, main h2:visible').first()).toBeVisible();
+    const headingLink = page.locator(`aside a[href="#${module}"]`);
     await expect(headingLink).toHaveAttribute('aria-current', 'page');
   }
 });

@@ -1,8 +1,35 @@
 import { z } from 'zod';
-import { identifier, label, type DocumentVersion, type Employee, type OfferState, type Role } from './domain';
+import { identifier, label, type DocumentVersion, type Employee, type OfferState, type Role, type Staff } from './domain';
 
 const date = z.iso.date();
 const notes = z.string().trim().max(900);
+export const reportRoles = ['FSC', 'TL', 'ASM'] as const;
+export const reportActivities = ['JioFiber activations', 'GPay merchant revisits'] as const;
+export const attendanceStatuses = ['Present', 'Absent', 'Half Day', 'Late', 'Leave'] as const;
+const attendanceTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+const minutesSinceMidnight = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+
+type AttendanceTimes = { date: string; checkIn?: string; checkOut?: string; checkOutDate?: string; unpaidBreakMinutes?: number };
+
+export function attendanceElapsedMinutes({ date, checkIn, checkOut, checkOutDate }: AttendanceTimes) {
+  if (!date || !checkIn || !checkOut) return undefined;
+  const dayOffset = (Date.parse(checkOutDate ?? date) - Date.parse(date)) / 86_400_000;
+  const minutes = dayOffset * 1440 + minutesSinceMidnight(checkOut) - minutesSinceMidnight(checkIn);
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes : undefined;
+}
+
+export function formatWorkedHours(times: AttendanceTimes) {
+  const elapsed = attendanceElapsedMinutes(times);
+  const breakMinutes = times.unpaidBreakMinutes ?? 0;
+  if (elapsed === undefined || breakMinutes > elapsed) return '—';
+  const minutes = elapsed - breakMinutes;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+}
+
+export const attendanceTimeIssue = 'Enter both times and a check-out date and time at or after check-in.';
+
+export const attendanceBreakIssue = 'Unpaid break minutes require both times and cannot exceed the time between them.';
+
 const nonnegative = z.number().int().min(0).max(1_000_000);
 const paise = z.number().int().min(0).max(100_000_000_000);
 export const payrollPeriod = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
@@ -12,21 +39,80 @@ const project = z.object({
   stage: z.enum(['Planning', 'Active', 'On hold', 'Completed']), notes,
 }).refine(value => value.endsOn >= value.startsOn, { message: 'End date must follow the start date.' });
 
+export const governmentAgreementRole = 'Operation Head (Government Projects)';
+export const allGovernmentProjectsId = 'all-government-projects';
+export const allGovernmentProjectsLabel = 'All Government Projects (A&H Solutions)';
 export const agreementRoles = ['Project Manager', 'Relationship Manager', 'Sales Manager', 'Full Stack Web Developer', 'HR / Talent Acquisition', 'Operation Head (Government Projects)'] as const;
+export type AgreementRole = typeof agreementRoles[number];
+export const agreementTemplateCollection = 'portalAgreementTemplates';
+export const agreementCompensationSchema = z.object({
+  monthlyBase: paise, profitShare: z.number().min(0).max(100), fallback: paise, baseline: paise,
+  multiplier: z.number().min(1).max(20), privateRate: paise, governmentRate: paise,
+  recruitmentScope: z.enum(['both', 'private', 'government']),
+  fallbackProfitPercent: z.number().min(0).max(100).optional(),
+  basicSalary: paise.optional(), hraAmount: paise.optional(), specialAllowance: paise.optional(),
+  pfTreatment: z.enum(['applicable', 'not applicable']).optional(),
+  privateEligibleCount: nonnegative.optional(), governmentEligibleCount: nonnegative.optional(),
+  payoutNotes: notes.optional(), achievedPerformance: paise.optional(), targetGrossProfit: paise.optional(),
+});
+export type AgreementCompensation = z.infer<typeof agreementCompensationSchema>;
+export const designationTemplateSchema = z.object({
+  name: label,
+  position: z.enum(agreementRoles),
+  compensation: agreementCompensationSchema.omit({
+    achievedPerformance: true, privateEligibleCount: true, governmentEligibleCount: true,
+  }),
+}).refine(({ position, compensation }) =>
+  !['Project Manager', 'Relationship Manager', 'Sales Manager'].includes(position) || compensation.baseline > 0,
+{ message: 'Enter a baseline greater than zero.' });
+export type DesignationTemplateInput = z.infer<typeof designationTemplateSchema>;
+export type DesignationTemplate = DesignationTemplateInput & { id: string; createdAt: string; createdBy: string };
+
+export const bloodGroups = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
+export const agreementParticularsSchema = z.object({
+  name: label, code: identifier, joiningDate: date,
+  phone: z.string().trim().max(32), email: z.union([z.email().max(254), z.literal('')]),
+  address: z.string().trim().max(400), emergencyContactName: z.string().trim().max(120),
+  emergencyContactNumber: z.string().trim().max(32), bloodGroup: z.enum([...bloodGroups, '']),
+  dateOfBirth: z.union([date, z.literal('')]), designation: z.string().trim().max(120),
+  department: z.string().trim().max(120), technicalScope: z.string().trim().max(250),
+});
+export type AgreementParticulars = z.infer<typeof agreementParticularsSchema>;
+
+export function agreementParticulars(employee?: Employee): AgreementParticulars {
+  return {
+    name: employee?.name ?? '', code: employee?.code ?? '', joiningDate: employee?.joiningDate ?? '',
+    phone: employee?.phone ?? '', email: employee?.email ?? '', address: '',
+    emergencyContactName: '', emergencyContactNumber: employee?.emergencyContact ?? '',
+    bloodGroup: '', dateOfBirth: employee?.dateOfBirth ?? '',
+    designation: employee?.title ?? '', department: employee?.department ?? '', technicalScope: '',
+  };
+}
 
 export const moduleSchemas = {
-  projects: project,
+  projects: z.object({
+    title: label, client: label, territory: label, manager: label,
+    code: label.optional(), startsOn: date.optional(), endsOn: date.optional(),
+    stage: z.enum(['Planning', 'Active', 'On hold', 'Completed']), notes,
+  }).refine(value => !value.startsOn || !value.endsOn || value.endsOn >= value.startsOn,
+    { message: 'End date must follow the start date.' }),
   government: project,
   credentials: z.object({ title: label, email: z.email().max(250).transform(value => value.toLowerCase()), position: z.enum(['Team Leader', 'Area Sales Manager']), projectId: identifier }),
-  attendance: z.object({ employeeId: identifier, projectId: identifier, date, attendance: z.enum(['Present', 'Absent', 'Half Day', 'Late', 'Leave']), notes }),
+  attendance: z.object({ employeeId: identifier, projectId: identifier, date, attendance: z.enum(attendanceStatuses), checkIn: attendanceTime.optional(), checkOut: attendanceTime.optional(), checkOutDate: date.optional(), unpaidBreakMinutes: z.number().int().min(0).max(1439).optional(), notes
+  }).refine(input => (!input.checkOut && !input.checkOutDate) || attendanceElapsedMinutes(input) !== undefined,
+    { message: attendanceTimeIssue, path: ['checkOut'] })
+    .refine(input => (input.unpaidBreakMinutes ?? 0) <= (attendanceElapsedMinutes(input) ?? 0),
+      { message: attendanceBreakIssue, path: ['unpaidBreakMinutes'] }),
   performance: z.object({ employeeId: identifier, projectId: identifier, period: payrollPeriod, target: nonnegative.min(1), completed: nonnegative, notes }),
-  reports: z.object({ projectId: identifier, date, activity: z.enum(['JioFiber activations', 'GPay merchant revisits']), completed: nonnegative, notes }),
+  reports: z.object({ projectId: identifier, employeeId: identifier.optional(), date, activity: z.enum(reportActivities),
+    teamRole: z.enum(reportRoles).optional(), completed: nonnegative, notes,
+  }).refine(input => !input.employeeId || (input.activity === reportActivities[1] ? Boolean(input.teamRole) : !input.teamRole),
+    { message: 'Select a team role for Google Pay Revisit only.' }),
   agreements: z.object({
-    employeeId: identifier, projectId: identifier, date, position: z.enum(agreementRoles),
-    monthlyBase: paise, profitShare: z.number().min(0).max(100), fallback: paise, baseline: paise,
-    multiplier: z.number().min(1).max(20), privateRate: paise, governmentRate: paise,
-    recruitmentScope: z.enum(['both', 'private', 'government']),
-  }),
+    employeeId: identifier.optional(), particulars: agreementParticularsSchema.optional(),
+    customDesignation: label.optional(), projectId: identifier, date, position: z.enum(agreementRoles),
+    ...agreementCompensationSchema.shape,
+  }).refine(value => value.employeeId || value.particulars, { message: 'Enter the employee details or select an existing employee.' }),
   payslips: z.object({
     employeeId: identifier, period: payrollPeriod, workDays: z.number().int().min(1).max(31),
     presentHalfDays: z.number().int().min(0).max(62), achieved: z.number().int().min(0).max(20000),
@@ -52,13 +138,23 @@ export type ModuleRecord<K extends ModuleKey = ModuleKey> = DocumentVersion & {
   id: string; module: K; input: ModuleInput<K>; title: string; state: ModuleState; createdAt: string;
   updatedAt: string; createdBy: string; employee?: Employee; projectId?: string; projectTitle?: string;
   milestones?: Milestone[]; territory?: string;
+  localReference?: true;
+  reportEmployeeCode?: string;
+  attendanceClockOpen?: true;
+  attendanceEmployee?: { code: string; manager: string };
   accountUid?: string; revisionNote?: string; orphanAccount?: boolean;
   correction?: { input: ModuleInput<'attendance'>; requestedBy: string; requestedAt: string; previousState: 'accepted' | 'submitted' };
   attendanceIds?: string[]; payroll?: ReturnType<typeof calculatePay>; objectKey?: string; checksum?: string; template?: string;
   reviewedAt?: string; reviewedBy?: string; issuedAt?: string; issuedBy?: string;
 };
 
-export function canReadModule(key: ModuleKey, role: Role) {
+// The credentials provisioner assigns this UID namespace to both field-leader titles.
+export function isFieldLeader(staff: Pick<Staff, 'uid' | 'role'>) {
+  return staff.role === 'field' && /^field-[a-f0-9]{40}$/.test(staff.uid);
+}
+
+export function canReadModule(key: ModuleKey, role: Role, uid = '') {
+  if (key === 'attendance' && isFieldLeader({ uid, role })) return true;
   if (role === 'admin') return true;
   if (role === 'hr') return key !== 'credentials' && key !== 'payslips';
   if (role === 'payroll') return key === 'payslips';
@@ -73,7 +169,7 @@ export function canManageEmployeesForPayroll(role: Role) {
   return role === 'admin' || role === 'payroll';
 }
 
-export function calculatePay(input: ModuleInput<'payslips'>, employee: Employee) {
+export function calculatePay(input: ModuleInput<'payslips'>, employee: Pick<Employee, 'compensation'>) {
   const compensation = employee.compensation;
   const fixed = compensation.model === 'fixed';
   const gross = fixed ? compensation.base + compensation.housing + compensation.allowances : compensation.base;

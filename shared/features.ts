@@ -7,10 +7,11 @@ export const holdableSections = [
   ['agreements', 'Agreements', 'Employment and executive agreements'],
   ['payslips', 'Payslips', 'Monthly pay calculation and payroll lock'],
   ['experience', 'Experience letters', 'Experience and relieving certificates'],
-  ['credentials', 'Field credentials', 'Accounts for team leaders and area managers'],
+  ['letterhead', 'Official Letterhead', 'Event permission letters and A4 PDF export'],
+  ['credentials', 'TL / ASM Credentials', 'Accounts for team leaders and area managers'],
   ['attendance', 'Daily attendance', 'Attendance records and corrections'],
   ['performance', 'Performance tracking', 'Targets and achievement by month'],
-  ['reports', 'Field reports', 'JioFiber activations and GPay revisits'],
+  ['reports', 'Jio Fiber & GPay Reports', 'JioFiber activations and GPay revisits'],
 ] as const;
 export type HoldableSection = (typeof holdableSections)[number][0];
 export const holdableKeys = holdableSections.map(([key]) => key) as HoldableSection[];

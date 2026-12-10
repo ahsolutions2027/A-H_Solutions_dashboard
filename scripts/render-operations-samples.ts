@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { renderOperationsPdf } from '../documents/operationsPdf';
 import { agreementRoles, calculatePay, type ModuleRecord } from '../shared/modules';
 import type { Employee } from '../shared/domain';
+import { sampleAgreement } from '../documents/templateSamples';
 
 const directory = process.argv[2];
 if (!directory) throw new Error('Pass an output directory.');
@@ -27,15 +28,9 @@ const common = {
 async function write(name: string, record: ModuleRecord) {
   await writeFile(join(directory, name + '.pdf'), Buffer.from(renderOperationsPdf(record, logo, true, undefined, fonts)));
 }
-for (const [index, position] of agreementRoles.entries()) {
-  await write('agreement-' + (index + 1), {
-    ...common, id: 'agree0' + index, module: 'agreements',
-    input: {
-      employeeId: employee.id, projectId: 'sample-project', date: '2026-12-01', position,
-      monthlyBase: 2000000, profitShare: 20, fallback: 1000000, baseline: 10000000, multiplier: 2,
-      recruitmentScope: 'both', privateRate: 5000, governmentRate: 15000,
-    },
-  });
+for (const role of agreementRoles) {
+  const slug = role.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
+  await write('agreement-' + slug, sampleAgreement(role));
 }
 const pay = {
   employeeId: employee.id, period: '2026-11', workDays: 26, presentHalfDays: 47, achieved: 10000,

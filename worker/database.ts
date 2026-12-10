@@ -1,6 +1,6 @@
 import type { Offer } from '../shared/domain';
 import type { ModuleRecord } from '../shared/modules';
-import type { Env } from './environment';
+import { isLocalDemo, type Env } from './environment';
 
 /**
  * Records live in Cloudflare D1 (see migrations/0001_init.sql). Each is a validated JSON snapshot plus a few indexed columns.
@@ -39,11 +39,14 @@ export function indexed(collection: string, data: object) {
 }
 
 /** Matches a typed phrase against the name, code and title shown for a record. Wildcards typed by the user are taken literally. */
-function searchClause(phrase?: string | null) {
+function searchClause(phrase?: string | null, collection?: string, includeEmployeeDetails = false) {
   const text = (phrase ?? '').trim().toLowerCase();
   if (text.length < 2) return { sql: '', values: [] as unknown[] };
   const part = (path: string) => `coalesce(json_extract(snapshot,'${path}'),'')`;
-  const haystack = ['$.title', '$.name', '$.code', '$.employee.name', '$.employee.code'].map(part).join("||' '||");
+  const fields = ['$.title', '$.name', '$.code', '$.employee.name', '$.employee.code'];
+  if (collection === 'portal_agreements') fields.push('$.input.particulars.code', '$.input.particulars.address', '$.input.customDesignation', '$.input.position');
+  if (includeEmployeeDetails) fields.push('$.project', '$.manager');
+  const haystack = fields.map(part).join("||' '||");
   return { sql: ` AND lower(${haystack}) LIKE ? ESCAPE '\\'`, values: [`%${text.replace(/[\\%_]/g, match => '\\' + match)}%`] };
 }
 
@@ -51,21 +54,78 @@ export function database(env: Env) {
   const db = env.DB;
   const run = <T>(sql: string, ...values: unknown[]) => db.prepare(sql).bind(...values).all<T>().then(result => result.results);
 
+  // The local workflow test issues real test PDFs for "Sample <suffix>" under "MSME program <suffix>".
+  // Keep those fixtures available to the test and out of the Agreements register.
+  const agreementRegisterFilter = (collection: string) => collection === 'portal_agreements' && isLocalDemo(env)
+    ? ` AND NOT (
+      COALESCE(substr(json_extract(snapshot, '$.input.employeeId'), 1, 5), '') = 'TEST-'
+      AND length(json_extract(snapshot, '$.input.employeeId')) = 13
+      AND trim(substr(json_extract(snapshot, '$.input.employeeId'), 6), '0123456789ABCDEF') = ''
+      AND COALESCE(json_extract(snapshot, '$.title'), '') = 'Sample ' || lower(substr(json_extract(snapshot, '$.input.employeeId'), 6))
+      AND COALESCE(json_extract(snapshot, '$.projectTitle'), '') = 'MSME program ' || lower(substr(json_extract(snapshot, '$.input.employeeId'), 6))
+      AND COALESCE(json_extract(snapshot, '$.input.position'), '') = 'Operation Head (Government Projects)'
+    )` : '';
+
   async function get<T>(collection: string, id: string): Promise<Stored<T> | null> {
     const [row] = await run<Row>('SELECT snapshot, rev FROM records WHERE collection = ? AND id = ?', collection, id);
     return row ? { data: parse<T>(row), updateTime: String(row.rev) } : null;
   }
 
   /** Newest first, 50 at a time. The cursor is opaque to callers. */
-  async function list<T>(collection: string, cursor: string | null = null, options: { state?: string; size?: number; search?: string | null } = {}) {
+  const projectRegisterFilter = (collection: string) => collection === 'portal_projects'
+    ? ` AND COALESCE(workflow_state, 'active') != 'inactive'${isLocalDemo(env) ? ` AND NOT (
+      COALESCE(json_extract(snapshot, '$.input.client'), '') = 'Sample client'
+      AND COALESCE(json_extract(snapshot, '$.input.manager'), '') = 'Sample manager'
+      AND COALESCE(substr(json_extract(snapshot, '$.title'), 1, 15), '') = 'Merchant pilot '
+      AND length(json_extract(snapshot, '$.title')) = 23
+      AND trim(substr(json_extract(snapshot, '$.title'), 16), '0123456789abcdef') = ''
+    )` : ''}` : '';
+
+  const employeeDemoFilter = (collection: string) => collection === 'portalEmployees' && isLocalDemo(env)
+    ? " AND COALESCE(json_extract(snapshot, '$.localDemoArchived'), 0) = 0" : '';
+
+  const offerDemoFilter = (collection: string) => collection === 'portalOffers' && isLocalDemo(env)
+    ? ` AND NOT (
+      COALESCE(json_extract(snapshot, '$.employee.code'), '') || ':' ||
+      COALESCE(json_extract(snapshot, '$.employee.name'), '') IN (
+        'DEMO-001:Amina Dar', 'MR-20260:Mirror Test', 'BULK-010:Bulk Person 10'
+      )
+    )` : '';
+
+  const experienceDemoFilter = (collection: string) => collection === 'portal_experience' && isLocalDemo(env)
+    ? ` AND id != '5637aa52-35ea-43d2-913c-c3ce20b289cf'
+      AND NOT (
+        COALESCE(json_extract(snapshot, '$.employee.code'), '') LIKE 'TEST-%'
+        AND COALESCE(json_extract(snapshot, '$.employee.name'), '') = 'Sample ' || lower(substr(json_extract(snapshot, '$.employee.code'), 6))
+      )` : '';
+
+  const payslipDemoFilter = (collection: string) => collection === 'portal_payslips' && isLocalDemo(env)
+    ? ` AND NOT (
+      (COALESCE(json_extract(snapshot, '$.employee.code'), '') LIKE 'TEST-%'
+      AND COALESCE(json_extract(snapshot, '$.employee.name'), '') = 'Sample ' || lower(substr(json_extract(snapshot, '$.employee.code'), 6)))
+      OR (COALESCE(json_extract(snapshot, '$.employee.code'), '') LIKE 'BULK-%'
+      AND COALESCE(json_extract(snapshot, '$.employee.name'), '') LIKE 'Bulk Person %')
+    )` : '';
+
+  const performanceDemoFilter = (collection: string) => collection === 'portal_performance' && isLocalDemo(env)
+    ? ` AND NOT (
+      COALESCE(json_extract(snapshot, '$.input.employeeId'), '') LIKE 'TEST-%'
+      AND COALESCE(json_extract(snapshot, '$.title'), '') = 'Sample ' || lower(substr(json_extract(snapshot, '$.input.employeeId'), 6))
+    )` : '';
+
+  async function list<T>(collection: string, cursor: string | null = null, options: { state?: string; position?: string; size?: number; search?: string | null; employeeFilters?: { model: string | null; status: string | null } } = {}) {
     const size = options.size ?? PAGE;
     const [at, after] = cursor ? cursor.split('|') : [];
     const state = options.state ? ' AND workflow_state = ?' : '';
     const keyset = cursor && at !== undefined && after !== undefined ? ' AND (sort_at < ? OR (sort_at = ? AND id < ?))' : '';
-    const match = searchClause(options.search);
-    const values: unknown[] = [collection, ...(options.state ? [options.state] : []), ...(keyset ? [at, at, after] : []), ...match.values, size + 1];
+    const match = searchClause(options.search, collection, options.employeeFilters !== undefined);
+    const position = options.position ? " AND json_extract(snapshot, '$.input.position') = ?" : '';
+    const { model, status } = options.employeeFilters ?? {};
+    const employeeFilter = (model ? " AND json_extract(snapshot, '$.compensation.model') = ?" : '')
+      + (status ? " AND json_extract(snapshot, '$.status') = ?" : '');
+    const values: unknown[] = [collection, ...(options.state ? [options.state] : []), ...(keyset ? [at, at, after] : []), ...match.values, ...(options.position ? [options.position] : []), ...(model ? [model] : []), ...(status ? [status] : []), size + 1];
     const rows = await run<Row & { sort_at: string; id: string }>(
-      `SELECT snapshot, rev, sort_at, id FROM records WHERE collection = ?${state}${keyset}${match.sql} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values);
+      `SELECT snapshot, rev, sort_at, id FROM records WHERE collection = ?${state}${keyset}${match.sql}${position}${employeeFilter}${employeeDemoFilter(collection)}${offerDemoFilter(collection)}${experienceDemoFilter(collection)}${payslipDemoFilter(collection)}${performanceDemoFilter(collection)}${agreementRegisterFilter(collection)}${projectRegisterFilter(collection)} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values);
     const page = rows.slice(0, size);
     const last = page.at(-1);
     return { items: page.map(row => parse<T>(row)), next: rows.length > size && last ? `${last.sort_at}|${last.id}` : null };
@@ -95,10 +155,12 @@ export function database(env: Env) {
   }
 
   /** Employee dropdown entries without parsing every full snapshot, so large teams stay inside the free CPU limit. */
-  async function employeeChoices(collection: string) {
-    const rows = await run<{ id: string; name: string; code: string; projectId: string | null; model: string }>(
-      "SELECT id, json_extract(snapshot,'$.name') AS name, json_extract(snapshot,'$.code') AS code, json_extract(snapshot,'$.projectId') AS projectId, json_extract(snapshot,'$.compensation.model') AS model FROM records WHERE collection = ? ORDER BY name LIMIT ?", collection, ALL_LIMIT);
-    return rows.map(row => ({ id: row.id, label: `${row.name} · ${row.code}`, projectId: row.projectId ?? undefined, model: row.model }));
+  async function employeeChoices(collection: string, details?: 'experience' | 'payslips' | 'performance' | 'attendance') {
+    const rows = await run<{ id: string; name: string; code: string; projectId: string | null; model: string; title?: string; joiningDate?: string; project?: string; compensation?: string; manager?: string }>(
+      `SELECT id, json_extract(snapshot,'$.name') AS name, json_extract(snapshot,'$.code') AS code, json_extract(snapshot,'$.projectId') AS projectId, json_extract(snapshot,'$.compensation.model') AS model${details === 'experience' ? ", json_extract(snapshot,'$.title') AS title, json_extract(snapshot,'$.joiningDate') AS joiningDate, json_extract(snapshot,'$.project') AS project" : details === 'payslips' ? ", json_extract(snapshot,'$.compensation') AS compensation" : (details === 'performance' || details === 'attendance') ? ", json_extract(snapshot,'$.manager') AS manager" : ''} FROM records WHERE collection = ?${employeeDemoFilter(collection)} ORDER BY name LIMIT ?`, collection, ALL_LIMIT);
+    return rows.map(row => ({ id: row.id, label: `${row.name} · ${row.code}`, projectId: row.projectId ?? undefined, model: row.model, ...(details === 'experience' ? { title: row.title, joiningDate: row.joiningDate, project: row.project } : {}),
+      ...((details === 'performance' || details === 'attendance') ? { manager: row.manager } : {}),
+      ...(row.compensation ? { compensation: JSON.parse(row.compensation) } : {}) }));
   }
 
   async function query<T>(collection: string, field: Field, values: string[]) {
@@ -113,15 +175,41 @@ export function database(env: Env) {
   }
 
   /** Register search by state, project and date range, done by the database instead of in memory. */
-  async function find<T>(collection: string, filter: { states?: string[]; project?: string | null; from?: string | null; to?: string | null; search?: string | null }) {
+  async function find<T>(collection: string, filter: { states?: string[]; position?: string; project?: string | null; from?: string | null; to?: string | null; search?: string | null }) {
     const where = ['collection = ?'];
     const values: unknown[] = [collection];
     if (filter.states?.length) { where.push(`workflow_state IN (${marks(filter.states.length)})`); values.push(...filter.states); }
     if (filter.project) { where.push('project_scope = ?'); values.push(filter.project); }
     if (filter.from) { where.push('record_date >= ?'); values.push(filter.from); }
     if (filter.to) { where.push('record_date <= ?'); values.push(filter.to); }
-    const match = searchClause(filter.search);
-    return (await run<Row>(`SELECT snapshot, rev FROM records WHERE ${where.join(' AND ')}${match.sql} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values, ...match.values, ALL_LIMIT)).map(row => parse<T>(row));
+    if (filter.position) { where.push("json_extract(snapshot, '$.input.position') = ?"); values.push(filter.position); }
+    const match = searchClause(filter.search, collection);
+    return (await run<Row>(`SELECT snapshot, rev FROM records WHERE ${where.join(' AND ')}${match.sql}${performanceDemoFilter(collection)}${agreementRegisterFilter(collection)}${projectRegisterFilter(collection)} ORDER BY sort_at DESC, id DESC LIMIT ?`, ...values, ...match.values, ALL_LIMIT)).map(row => parse<T>(row));
+  }
+
+  async function todayOperations(date: string, projectIds: string[] | null, territories: string[] | undefined, attendance: boolean, reports: boolean) {
+    if (projectIds?.length === 0 || territories?.length === 0) {
+      return { checkedIn: 0, openShifts: 0, people: [], activations: 0, visits: 0 };
+    }
+    const scope = projectIds ? ' AND project_scope IN (SELECT value FROM json_each(?))' +
+      (territories ? " AND (json_extract(snapshot, '$.territory') IS NULL OR json_extract(snapshot, '$.territory') IN (SELECT value FROM json_each(?)))" : '') : '';
+    const scopeValues = projectIds ? [JSON.stringify(projectIds), ...(territories ? [JSON.stringify(territories)] : [])] : [];
+    const checkedIn = "record_date = ? AND json_extract(snapshot, '$.input.checkIn') IS NOT NULL AND json_extract(snapshot, '$.input.attendance') IN ('Present','Late','Half Day')";
+    const open = "json_extract(snapshot, '$.attendanceClockOpen') = 1";
+    const [attendanceCounts, people, reportCounts] = await Promise.all([
+      attendance ? run<{ checkedIn: number; openShifts: number }>(
+        `SELECT COUNT(CASE WHEN ${checkedIn} THEN 1 END) AS checkedIn, COUNT(CASE WHEN ${open} THEN 1 END) AS openShifts
+         FROM records WHERE collection = 'portal_attendance' AND (record_date = ? OR ${open})${scope}`, date, date, ...scopeValues) : [],
+      attendance ? run<{ name: string; time: string; date: string; project: string }>(
+        `SELECT json_extract(snapshot, '$.title') AS name, json_extract(snapshot, '$.input.checkIn') AS time,
+         record_date AS date, json_extract(snapshot, '$.projectTitle') AS project
+         FROM records WHERE collection = 'portal_attendance' AND ${open}${scope} ORDER BY record_date DESC, time DESC, id LIMIT 4`, ...scopeValues) : [],
+      reports ? run<{ activations: number; visits: number }>(
+        `SELECT COALESCE(SUM(CASE WHEN json_extract(snapshot, '$.input.activity') = 'JioFiber activations' THEN json_extract(snapshot, '$.input.completed') END), 0) AS activations,
+         COALESCE(SUM(CASE WHEN json_extract(snapshot, '$.input.activity') = 'GPay merchant revisits' THEN json_extract(snapshot, '$.input.completed') END), 0) AS visits
+         FROM records WHERE collection = 'portal_reports' AND record_date = ?${scope}`, date, ...scopeValues) : [],
+    ]);
+    return { ...(attendanceCounts[0] ?? { checkedIn: 0, openShifts: 0 }), ...(reportCounts[0] ?? { activations: 0, visits: 0 }), people };
   }
 
   async function total(collection: string) {
@@ -195,6 +283,6 @@ export function database(env: Env) {
     }
   }
 
-  return { employeeChoices, total, issuedSince, get, list, all, query, find, countByState, recentIssued, issuedDocuments, commit, counts, ping, dump };
+  return { employeeChoices, todayOperations, total, issuedSince, get, list, all, query, find, countByState, recentIssued, issuedDocuments, commit, counts, ping, dump };
 }
 export type Database = ReturnType<typeof database>;

@@ -23,7 +23,7 @@ test('administrators publish new wording, it appears on issued letters, and it c
 
   await page.goto('/#templates');
   await page.getByLabel('Work email').fill('admin@example.test');
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Document wording' }).first()).toBeVisible();
   const before = (await (await request.get('/api/templates/published', { headers: admin })).json()).versions.offer as number;
@@ -45,8 +45,8 @@ test('administrators publish new wording, it appears on issued letters, and it c
   // A letter issued now carries the new wording version inside the PDF.
   const created = await (await request.post('/api/offers', { headers: admin, data: { employeeId: 'DEMO-001', letterDate: '2026-12-01' } })).json();
   for (const action of ['submit', 'approve']) expect((await request.post(`/api/offers/${created.id}/action`, { headers: admin, data: { action } })).ok()).toBe(true);
-  await page.goto('/#offers'); await page.reload();
-  await page.locator(`[data-offer-id="${created.id}"]`).getByRole('button', { name: 'Open offer' }).click();
+  await page.goto('/#offers?queue=review'); await page.reload();
+  await page.locator(`[data-offer-id="${created.id}"]`).getByRole('button', { name: 'Open offer letter' }).click();
   await page.getByRole('button', { name: 'Issue offer', exact: true }).click();
   await expect(page.getByTitle('Issued PDF')).toBeVisible();
   const pdf = Buffer.from(await (await request.get(`/api/offers/${created.id}/pdf`, { headers: admin })).body()).toString('latin1');
@@ -65,7 +65,7 @@ test('wording that cannot be printed is refused, and leaving with unsaved edits 
   const before = (await (await request.get('/api/templates/published', { headers: admin })).json()).versions.offer as number;
   await page.goto('/#templates');
   await page.getByLabel('Work email').fill('admin@example.test');
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Document wording' }).first()).toBeVisible();
   await page.getByRole('textbox', { name: 'Paragraph 6' }).first().fill('Unprintable \u{1F600} wording');

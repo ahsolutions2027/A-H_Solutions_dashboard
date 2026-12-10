@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { api } from './client';
 import { buildPdf } from './pdfClient';
+import { sampleAgreement, sampleExperience, sampleOffer } from '../documents/templateSamples';
 import { agreementRoles } from '../shared/modules';
 import { changedOnly, tagHelp, templateDocs, templateProblem, templateSections, type TemplateDoc, type TemplateOverrides, type TemplateSection, type TemplateSet } from '../documents/templates';
 
@@ -14,16 +15,16 @@ const docs = Object.keys(templateDocs) as TemplateDoc[];
 const when = (iso?: string) => iso ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(iso)) : '';
 
 /** Administrators edit the wording of documents here. Edits stay a draft until published, and every publish is kept as a numbered version. */
-export function TemplateEditor({ user }: { user: User }) {
+export function TemplateEditor({ user, initialDoc = 'offer' }: { user: User; initialDoc?: TemplateDoc }) {
   const [data, setData] = useState<Loaded | null>(null);
-  const [doc, setDoc] = useState<TemplateDoc>('offer');
+  const [doc, setDoc] = useState<TemplateDoc>(initialDoc);
   const [work, setWork] = useState<TemplateOverrides>({});
   const [dirty, setDirty] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pdf, setPdf] = useState('');
-  const [role, setRole] = useState<string>(agreementRoles[0]);
+  const [role, setRole] = useState<(typeof agreementRoles)[number]>(agreementRoles[0]);
   const [publishing, setPublishing] = useState(false);
   const focused = useRef<HTMLTextAreaElement | null>(null);
 
@@ -42,7 +43,7 @@ export function TemplateEditor({ user }: { user: User }) {
 
   if (!data) return <section className="panel"><p className={error ? 'error' : 'empty'} role={error ? 'alert' : 'status'}>{error || 'Loading document wording…'}</p></section>;
   const state = data.states[doc];
-  const sections = templateSections.filter(section => section.doc === doc);
+  const sections = templateSections.filter(section => section.doc === doc && (!section.agreementRoles || section.agreementRoles.includes(role)));
   const itemsOf = (section: TemplateSection) => work[section.id] ?? section.defaults;
   const setItems = (section: TemplateSection, items: string[]) => { setWork({ ...work, [section.id]: items }); setDirty(true); setMessage(''); };
   const problem = templateProblem(doc, changedOnly(work));
@@ -58,11 +59,9 @@ export function TemplateEditor({ user }: { user: User }) {
   async function sampleBytes(previewRole = role) {
     const overrides = { offer: {}, agreement: {}, experience: {}, [doc]: changedOnly(work) } as Record<TemplateDoc, TemplateOverrides>;
     const set: TemplateSet = { versions: { offer: 0, agreement: 0, experience: 0 }, overrides };
-    const samples = await import('../documents/templateSamples');
-    const input = { ...samples.sampleAgreement.input, position: previewRole, monthlyBase: 5_000_000, profitShare: 20, fallback: 2_000_000, baseline: 10_000_000, multiplier: 2, privateRate: 5_000, governmentRate: 15_000 };
-    const source = doc === 'offer' ? { kind: 'offers' as const, record: samples.sampleOffer }
-      : doc === 'agreement' ? { kind: 'module' as const, record: { ...samples.sampleAgreement, input } as never }
-        : { kind: 'module' as const, record: samples.sampleExperience };
+    const source = doc === 'offer' ? { kind: 'offers' as const, record: sampleOffer }
+      : doc === 'agreement' ? { kind: 'module' as const, record: sampleAgreement(previewRole) }
+        : { kind: 'module' as const, record: sampleExperience };
     return buildPdf(source, true, undefined, set);
   }
   const preview = () => run(async () => { setPdf(URL.createObjectURL(new Blob([await sampleBytes()], { type: 'application/pdf' }))); });
@@ -83,7 +82,7 @@ export function TemplateEditor({ user }: { user: User }) {
     setMessage(version ? `Version ${version} loaded as a draft. Review it, then publish.` : 'Original wording loaded as a draft. Review it, then publish.');
   });
   const insertTag = (tag: string) => {
-    const box = focused.current; if (!box) { setError('Click inside a paragraph first, then choose a tag.'); return; }
+    const box = focused.current; if (!box?.isConnected) { setError('Click inside a paragraph first, then choose a tag.'); return; }
     const start = box.selectionStart, end = box.selectionEnd;
     const next = box.value.slice(0, start) + `{{${tag}}}` + box.value.slice(end);
     const sectionId = box.dataset.section ?? '', index = Number(box.dataset.index), field = box.dataset.field;
@@ -92,6 +91,7 @@ export function TemplateEditor({ user }: { user: User }) {
     if (field === 'text') { const [heading] = items[index].split('\n'); items[index] = `${heading}\n${next}`; }
     else if (field === 'heading') { const [, ...rest] = items[index].split('\n'); items[index] = [next, ...rest].join('\n'); }
     else items[index] = next;
+    setError('');
     setItems(section, items);
   };
 
@@ -99,13 +99,19 @@ export function TemplateEditor({ user }: { user: User }) {
   const history = data.history.filter(item => item.doc === doc);
 
   return <section className="panel template-editor">
-    <header className="panel-title"><div><h2>Document wording</h2><p>Change the text of your documents. Nothing goes live until you publish it, and every published version is kept.</p></div></header>
+    <header className="panel-title"><div><h2>Document wording</h2><p>Save a draft, preview the PDF, then publish the wording when it’s ready.</p></div>
+      {doc === 'agreement' && <a className="button" href="#agreements">Back to Agreements</a>}</header>
     <div className="template-tabs" role="tablist">{docs.map(key => <button key={key} role="tab" aria-selected={key === doc} className={key === doc ? 'tab active' : 'tab'}
       onClick={() => { if (!dirty || window.confirm('You have unsaved changes. Leave without saving?')) setDoc(key); }}>{templateDocs[key].title}</button>)}</div>
     <div className="template-body">
       <p className="template-note">{templateDocs[doc].description}</p>
       <p className="template-status">Live wording: {state.version ? `version ${state.version}, published ${when(state.publishedAt)} by ${state.publishedBy}` : 'original wording'}.
         {state.draft && <> <strong>Unpublished draft</strong> saved {when(state.draftAt)} by {state.draftBy}.</>}{dirty && <> <strong>You have unsaved changes.</strong></>}</p>
+      {doc === 'agreement' && <label className="template-role">Agreement role
+        <select value={role} onChange={event => {
+          const chosen = agreementRoles.find(item => item === event.target.value);
+          if (chosen) { setRole(chosen); setPdf(''); focused.current = null; }
+        }}>{agreementRoles.map(item => <option key={item}>{item}</option>)}</select></label>}
       <details className="template-tags"><summary>Tags you can use (click inside a paragraph, then choose one)</summary>
         <div>{[...new Set(sections.flatMap(section => section.tags))].map(tag => <button type="button" className="tag" key={tag} title={tagHelp[tag]} onMouseDown={event => event.preventDefault()} onClick={() => insertTag(tag)}>{`{{${tag}}}`} <small>{tagHelp[tag]}</small></button>)}</div>
         <p>Tags are replaced with the person's real details when the document is made. Salary figures and payouts are always generated and cannot be typed here.</p></details>
@@ -142,8 +148,6 @@ export function TemplateEditor({ user }: { user: User }) {
         </fieldset>;
       })}
 
-      {doc === 'agreement' && <label className="template-role">Preview for role
-        <select value={role} onChange={event => setRole(event.target.value)}>{agreementRoles.map(item => <option key={item}>{item}</option>)}</select></label>}
       {problem && <p className="error" role="alert">{problem}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="success" role="status">{message}</p>}

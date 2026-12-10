@@ -1,7 +1,8 @@
-import { documentModules } from './modules';
+import { agreementTemplateCollection, documentModules } from './modules';
 
 /** Every collection that holds records, in the order a full backup writes them. */
 export const backupCollections = [
+  agreementTemplateCollection,
   'portalStaff', 'portalEmployees', 'portalEmployment', 'portalAssignments', 'portalOffers', 'portalPayrollRuns', 'portalAudit',
   'portal_projects', 'portal_government', 'portal_credentials', 'portal_attendance', 'portal_performance', 'portal_reports',
   'portal_agreements', 'portal_payslips', 'portal_experience', 'portalTemplates', 'portalTemplateVersions', 'portalDiscarded',

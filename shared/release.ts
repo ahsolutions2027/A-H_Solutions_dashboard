@@ -11,9 +11,9 @@ import type { HoldableSection } from './features';
  *   Then commit, push and deploy (see docs/RUNBOOK.md, "Changing what is released").
  *
  * Names you can use: employees, projects, government, offers, agreements, payslips, experience,
- * credentials, attendance, performance, reports.
+ * letterhead, credentials, attendance, performance, reports.
  * On your own computer (npm run dev and npm run worker:local) every section stays open so you can keep working.
  */
-// export const comingSoon: HoldableSection[] = [];
-// export const comingSoon: HoldableSection[] = ['employees', 'projects', 'government', 'offers', 'agreements', 'payslips', 'experience', 'credentials', 'attendance', 'performance', 'reports'];
-export const comingSoon: HoldableSection[] = ['projects', 'government', 'payslips', 'experience', 'credentials', 'attendance', 'performance', 'reports'];
+export const comingSoon: HoldableSection[] = [];
+// export const comingSoon: HoldableSection[] = ['employees', 'projects', 'government', 'offers', 'agreements', 'payslips', 'experience', 'letterhead', 'credentials', 'attendance', 'performance', 'reports'];
+// export const comingSoon: HoldableSection[] = [ 'government', 'payslips', 'experience', 'credentials', 'attendance', 'performance', 'reports'];

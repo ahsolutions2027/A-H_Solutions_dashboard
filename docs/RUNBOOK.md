@@ -54,11 +54,11 @@ Documents already issued are never changed. Each new issued PDF records the word
 
 ## Changing what is released ("Coming soon")
 
-Open `shared/release.ts`. The list `comingSoon` holds back sections for everyone who signs in, administrators included, and the server refuses their data too. Your own computer always shows every section (`VITE_SHOW_ALL_SECTIONS=1` in `.env.development.local`).
+Open `shared/release.ts`. The list `comingSoon` holds back sections for everyone who signs in, administrators included, and the server refuses their data too. The sign-in session reads the active list from the Worker. The local demo Worker opens every section.
 
 - Hold a section: put its name in the list, for example `['payslips', 'offers']`.
 - Open it again: delete its name.
-- Then commit, push and deploy (below). Names: employees, projects, government, offers, agreements, payslips, experience, credentials, attendance, performance, reports.
+- Run `npm run deploy` from the dashboard project, then check `/api/health` on the live domain. Its `heldSections` should match the list you deployed. Names: employees, projects, government, offers, agreements, payslips, experience, letterhead, credentials, attendance, performance, reports.
 
 ## Deploying a change
 

@@ -32,7 +32,7 @@ export async function payrollRun(request: Request, env: Env, staff: Staff, rawPe
   const db = database(env);
   const stored = await db.get<PayrollRun>(collection, period);
   const records = (await db.query<ModuleRecord<'payslips'>>('portal_payslips', 'period', [period])).filter(record =>
-    !record.replacesId && !record.voidedAt);
+    !record.localReference && !record.replacesId && !record.voidedAt);
   const pending = records.filter(record => !['approved', 'issuing', 'issued'].includes(record.state)).length;
   const summary = { period, state: stored?.data.state ?? 'open', count: stored?.data.count ?? records.length, pending, lockedAt: stored?.data.lockedAt,
     net: stored?.data.net ?? records.reduce((total, record) => total + (record.payroll?.net ?? 0), 0) };

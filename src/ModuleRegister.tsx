@@ -1,52 +1,73 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowUpRight, CircleCheck, Download, FileText, Plus, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ArrowUpRight, CalendarCheck, CircleCheck, Download, FilePenLine, FileText, Plus, Pencil, Search, Trash2, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { documentStatus, nextOfferState, type OfferAction, type OfferState, type Staff } from '../shared/domain';
-import { canCreateModule, canReadModule, isDocumentModule, type ModuleKey, type ModuleRecord } from '../shared/modules';
+import { documentStatus, formatMoney, type OfferAction, type Staff } from '../shared/domain';
+import type { AgreementEmployee } from './AgreementForm';
+import { governmentAgreementRole, agreementRoles, formatWorkedHours, canCreateModule, canReadModule, isDocumentModule, isFieldLeader, type DesignationTemplate, type ModuleKey, type ModuleRecord } from '../shared/modules';
 import { useSearch } from './useSearch';
 import { Empty, SkeletonTable } from './ui';
 import { downloadCsv, fetchAll, fileDate } from './csv';
 import { api, type PageResult } from './client';
 import { finishIssue, pdfBlob } from './pdfClient';
-import { ModuleForm, type ModuleOptions } from './ModuleForm';
-import { DocumentRevision, type RevisionAction } from './DocumentRevision';
+import { ModuleForm, performanceAchievement, performancePercentage, performanceThreshold, type AttendanceClockStatus, type ModuleOptions } from './ModuleForm';
+import type { RevisionAction } from './DocumentRevision';
+import { ModuleDocument } from './ModuleDocument';
+export { ModuleDocument } from './ModuleDocument';
 import { PayrollRun } from './PayrollRun';
 import { Milestones, ProjectHistory } from './ProjectHistory';
 import { moduleCatalog, moduleStateLabels, recordValue } from './moduleCatalog';
+import { AgreementRegistryRow } from './AgreementRegistryRow';
+import { ProjectCards, ProjectForm } from './Projects';
 
 const emptyPage = { items: [], next: null };
 const emptyOptions = { employees: [], projects: [] };
+const formatAttendanceDate = (date: string) => new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(date + 'T00:00:00Z'));
 const statusBadge = (state: ModuleRecord['state']) => <span className={'status ' + state}>{moduleStateLabels[state]}</span>;
 
-export function ModuleRegister({ module, user, staff, queue }: { module: ModuleKey; user: User; staff: Staff; queue: string }) {
+export function ModuleRegister({ module, user, staff, queue, openNewProject = false, governmentOnly = false }: { module: ModuleKey; user: User; staff: Staff; queue: string; openNewProject?: boolean; governmentOnly?: boolean }) {
   const config = moduleCatalog[module];
-  const allowed = canReadModule(module, staff.role);
+  const agreementRegistry = module === 'agreements';
+  const projects = module === 'projects';
+  const experience = module === 'experience';
+  const payslips = module === 'payslips';
+  const credentials = module === 'credentials';
+  const attendance = module === 'attendance';
+  const performance = module === 'performance';
+  const certificateRegister = experience || payslips;
+  const showExperienceForm = (certificateRegister || performance || credentials || (attendance && !queue)) && canCreateModule(module, staff.role);
+  const registry = useRef<HTMLElement>(null);
+  const allowed = canReadModule(module, staff.role, staff.uid);
   const [data, setData] = useState<PageResult<ModuleRecord>>(emptyPage);
   const [options, setOptions] = useState<ModuleOptions>(emptyOptions);
   const [selected, setSelected] = useState<ModuleRecord | null>(null);
-  const [form, setForm] = useState<'create' | 'edit' | null>(null);
+  const viewingSample = Boolean(selected && selected.localReference);
+  const [form, setForm] = useState<'create' | 'edit' | null>(() => openNewProject && module === 'projects' && canCreateModule(module, staff.role) ? 'create' : null);
   const [loading, setLoading] = useState(allowed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
-  const [filters, setFilters] = useState('');
+  const [accountStatus, setAccountStatus] = useState('active');
+  const [filters, setFilters] = useState(governmentOnly ? 'position=' + encodeURIComponent(governmentAgreementRole) : '');
   const [assignmentRefresh, setAssignmentRefresh] = useState(0);
   const [milestoneRefresh, setMilestoneRefresh] = useState(0);
+  const loadBenchmark = useCallback((employeeId: string, period: string) =>
+    api<{ target: number; completed: number; notes: string } | null>(user, '/modules/performance/benchmark?' + new URLSearchParams({ employee: employeeId, period })), [user]);
   const path = '/modules/' + module;
-  const states = queue ? 'states=' + encodeURIComponent(queue) : '';
+  const selectedStates = credentials ? accountStatus : queue;
+  const states = selectedStates ? 'states=' + encodeURIComponent(selectedStates) : '';
   const searchParams = [filters, states].filter(Boolean).join('&');
   const listPath = searchParams ? path + '?' + searchParams : path;
   const filterable = ['attendance', 'reports'].includes(module);
   const searched = useSearch<ModuleRecord>(user, listPath, allowed ? search : '');
 
   useEffect(() => {
-    if (!allowed || !filterable) return;
+    if (!allowed || (isFieldLeader(staff) || (!filterable && !projects && !showExperienceForm && !governmentOnly))) return;
     let current = true;
     void api<ModuleOptions>(user, path + '/options').then(result => { if (current) setOptions(result); })
       .catch(failure => { if (current) setError(failure.message); });
     return () => { current = false; };
-  }, [allowed, filterable, path, user]);
+  }, [allowed, filterable, projects, showExperienceForm, governmentOnly, path, user, staff]);
 
   useEffect(() => {
     if (!allowed) return;
@@ -73,33 +94,138 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
         : [record, ...previous.items],
     }));
     setSelected(record);
+    if (performance || attendance) setRemovedRecords(previous => new Set([...previous].filter(id => id !== record.id)));
   }
+
+  const attendanceClock = useMemo(() => ({
+    load: (employeeId: string) => api<AttendanceClockStatus>(user, '/modules/attendance/clock?' + new URLSearchParams({ employee: employeeId })),
+    punch: async (employeeId: string, action: 'check-in' | 'check-out') => {
+      const record = await api<ModuleRecord<'attendance'>>(user, '/modules/attendance/clock', { employeeId, action });
+      setData(previous => ({
+        ...previous, items: [record, ...previous.items.filter(item => item.id !== record.id)],
+      }));
+      setRemovedRecords(previous => new Set([...previous].filter(id => id !== record.id)));
+      setSelected(null);
+      return record;
+    },
+  }), [user]);
 
   function startForm(mode: 'create' | 'edit', record?: ModuleRecord) {
     void mutate(async () => {
-      setOptions(await api<ModuleOptions>(user, path + '/options'));
-      setSelected(record ?? null);
+      const [formOptions, fresh] = await Promise.all([
+        api<ModuleOptions>(user, path + '/options'),
+        mode === 'edit' && record && agreementRegistry ? api<ModuleRecord>(user, `${path}/${record.id}/record`) : record,
+      ]);
+      const editable = agreementRegistry && fresh?.state === 'issued' && fresh.replacementId
+        ? await api<ModuleRecord>(user, `${path}/${fresh.replacementId}/record`) : fresh;
+      if (agreementRegistry && editable && editable.state !== 'draft' && !canEditAgreement(editable)) {
+        throw new Error('This version is no longer available to edit. Reopen the current agreement.');
+      }
+      setOptions(formOptions);
+      setSelected(editable ?? null);
       setForm(mode);
+      if (performance || attendance) requestAnimationFrame(() => document.querySelector(performance ? '.performance-form' : '.attendance-form')?.scrollIntoView({ block: 'start' }));
+    });
+  }
+
+  const [removedRecords, setRemovedRecords] = useState<ReadonlySet<string>>(new Set());
+
+  function removePerformance(record: ModuleRecord<'performance'>) {
+    if (!window.confirm(`Remove the performance entry for ${record.title} (${record.input.period})?`)) return;
+    void mutate(async () => {
+      await api<{ removed: true }>(user, `${path}/${record.id}/action`, {
+        action: 'remove-performance', fields: { updatedAt: record.updatedAt },
+      });
+      setRemovedRecords(previous => new Set([...previous, record.id]));
+      setData(previous => ({ ...previous, items: previous.items.filter(item => item.id !== record.id) }));
+      if (selected?.id === record.id) {
+        setSelected(null);
+        setForm(null);
+      }
+      setNotice('Performance entry removed.');
+    });
+  }
+
+  function removeAttendance(record: ModuleRecord<'attendance'>) {
+    if (!window.confirm(`Remove attendance for ${record.title} on ${record.input.date}?`)) return;
+    void mutate(async () => {
+      await api(user, `${path}/${record.id}/action`, {
+        action: 'remove-attendance', fields: { updatedAt: record.updatedAt },
+      });
+      setRemovedRecords(previous => new Set([...previous, record.id]));
+      setData(previous => ({ ...previous, items: previous.items.filter(item => item.id !== record.id) }));
+      if (selected?.id === record.id) { setSelected(null); setForm(null); }
+      setNotice('Attendance entry removed.');
+    });
+  }
+
+  function archiveProject(record: ModuleRecord<'projects'>) {
+    if (!window.confirm(`Archive "${record.title}"? It will be removed from the project cards. Existing assignments and records will be preserved.`)) return;
+    void mutate(async () => {
+      await api<ModuleRecord>(user, `${path}/${record.id}/action`, { action: 'archive-project' });
+      setData(previous => ({ ...previous, items: previous.items.filter(item => item.id !== record.id) }));
+      setSelected(current => current?.id === record.id ? null : current);
+      setNotice('Project archived.');
     });
   }
 
   function openRecord(record: ModuleRecord) {
     setError(''); setNotice(''); setSelected(record); setForm(null);
+    if (credentials) requestAnimationFrame(() => document.querySelector('.credentials-detail')?.scrollIntoView({ block: 'start' }));
     if (staff.role === 'admin' && ['projects', 'government', 'credentials'].includes(module)) {
       void mutate(async () => { setOptions(await api<ModuleOptions>(user, path + '/options')); });
     }
   }
 
-  function save(fields: Record<string, unknown>) {
+  function canEditAgreement(record: ModuleRecord) {
+    if (record.localReference) return false;
+    if (record.state === 'draft') return canCreateModule('agreements', staff.role);
+    return staff.role === 'admin' && record.state === 'issued' && !record.voidedAt && !record.supersededAt;
+  }
+
+  const directAttendanceEdit = attendance && staff.role === 'admin' && form === 'edit' && selected?.state === 'submitted';
+
+  function save(fields: Record<string, unknown>, revisionReason?: string) {
     void mutate(async () => {
       const record = form === 'edit' && selected
         ? isDocumentModule(module)
-          ? await api<ModuleRecord>(user, `${path}/${selected.id}/edit`, { updatedAt: selected.updatedAt, fields })
-          : await api<ModuleRecord>(user, `${path}/${selected.id}/action`, { action: module === 'attendance' ? 'request-correction' : 'update', fields })
+          ? agreementRegistry && selected.state === 'issued'
+            ? await api<ModuleRecord>(user, `${path}/${selected.id}/revision`, {
+              action: 'reissue', reason: revisionReason, edit: { updatedAt: selected.updatedAt, fields },
+            })
+            : await api<ModuleRecord>(user, `${path}/${selected.id}/edit`, { updatedAt: selected.updatedAt, fields })
+          : await api<ModuleRecord>(user, `${path}/${selected.id}/action`, { action: directAttendanceEdit ? 'edit-attendance' : attendance ? 'request-correction' : 'update', fields })
         : await api<ModuleRecord>(user, path, fields);
       setForm(null);
       upsert(record);
-      setNotice(module === 'credentials' ? 'Field account created. The staff member can set their password using the sign-in page.' : 'Record saved.');
+      if (projects || performance || credentials || (attendance && (form !== 'edit' || directAttendanceEdit))) setSelected(null);
+      if (performance) setNotice(form === 'edit' ? 'Performance entry updated.' : 'Performance entry saved.');
+      if (agreementRegistry) {
+        setSearch('');
+        setFilters(governmentOnly ? 'position=' + encodeURIComponent(governmentAgreementRole) : '');
+        setNotice(record.replacesId ? 'Revision draft saved.' : 'Agreement draft saved.');
+      } else if (directAttendanceEdit) setNotice('Attendance updated.');
+      else setNotice(module === 'credentials' ? 'Field account created. The staff member can set their password using the sign-in page.' : 'Record saved.');
+    });
+  }
+
+  function closeDocument() {
+    setSelected(null);
+    if (agreementRegistry) requestAnimationFrame(() => {
+      registry.current?.focus({ preventScroll: true });
+      registry.current?.scrollIntoView({ block: 'start' });
+    });
+  }
+
+  function downloadDocument(record: ModuleRecord, demo = false) {
+    void mutate(async () => {
+      const pdf = await pdfBlob(user, staff, { kind: demo ? 'module-demo' : 'module', record });
+      const url = URL.createObjectURL(pdf);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `AH-${record.module}-${demo ? record.id : record.id.slice(0, 12)}.pdf`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
   }
 
@@ -130,7 +256,7 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
   async function loadMore() {
     if (!data.next) return;
     await mutate(async () => {
-      const result = await api<PageResult<ModuleRecord>>(user, path + '?cursor=' + encodeURIComponent(data.next!));
+      const result = await api<PageResult<ModuleRecord>>(user, listPath + (searchParams ? '&' : '?') + 'cursor=' + encodeURIComponent(data.next!));
       setData(previous => {
         const known = new Set(previous.items.map(item => item.id));
         return { items: [...previous.items, ...result.items.filter(item => !known.has(item.id))], next: result.next };
@@ -164,7 +290,8 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
 
   const activeFilters = new URLSearchParams(filters);
   const text = search.trim().toLowerCase();
-  const matchesText = (record: ModuleRecord) => [record.title, moduleStateLabels[record.state], ...config.columns.map(column => recordValue(record, column.key))]
+  const matchesText = (record: ModuleRecord) => [record.title, moduleStateLabels[record.state], ...config.columns.map(column => recordValue(record, column.key)),
+    agreementRegistry ? (record as ModuleRecord<'agreements'>).input.particulars?.address : undefined]
     .join(' ').toLowerCase().includes(text);
   // The whole register is searched on the server; rows already on screen are also matched by status and column text.
   const base = searched?.items
@@ -172,10 +299,11 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
     : data.items.filter(matchesText);
   const filtered = base.filter(record => {
     const date = 'date' in record.input ? record.input.date : '';
-    return (!activeFilters.has('project') || record.projectId === activeFilters.get('project'))
+    return (!agreementRegistry || !record.localReference) && !removedRecords.has(record.id) && (!activeFilters.has('project') || record.projectId === activeFilters.get('project'))
       && (!activeFilters.has('from') || date >= activeFilters.get('from')!)
       && (!activeFilters.has('to') || date <= activeFilters.get('to')!)
-      && (!queue || queue.split(',').includes(record.state));
+      && (!activeFilters.has('position') || (record as ModuleRecord<'agreements'>).input.position === activeFilters.get('position'))
+      && (!selectedStates || selectedStates.split(',').includes(record.state));
   });
 
   if (!allowed) return <p className="error" role="status">Your role cannot access this register.</p>;
@@ -183,26 +311,39 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
   async function exportAll() {
     await mutate(async () => {
       const items = await fetchAll<ModuleRecord>(user, listPath);
-      downloadCsv(`AH-${module}-${fileDate()}.csv`, [['Record', ...config.columns.map(column => column.label), 'Status'],
-        ...items.map(item => [item.title, ...config.columns.map(column => String(recordValue(item, column.key))), moduleStateLabels[item.state]])]);
+      downloadCsv(`AH-${module}-${fileDate()}.csv`, [['Record', ...config.columns.map(column => column.label), ...(attendance ? ['Unpaid Break (Minutes)', 'Hours Worked'] : []), 'Status'],
+        ...items.map(item => {
+          const input = (item as ModuleRecord<'attendance'>).input;
+          return [item.title, ...config.columns.map(column => String(attendance && column.key === 'checkOutDate' && input.checkOut ? input.checkOutDate ?? input.date : recordValue(item, column.key))),
+            ...(attendance ? [String(input.unpaidBreakMinutes ?? 0), formatWorkedHours(input)] : []), moduleStateLabels[item.state]];
+        })]);
     });
   }
 
   return <>
-    <div className="module-intro"><p>{config.description}</p><div className="actions">
-      {Boolean(data.items.length) && <button className="button" disabled={busy} onClick={() => void exportAll()}><Download size={17}/> Export all (CSV)</button>}
-      {canCreateModule(module, staff.role) && <button className="button primary" disabled={busy} onClick={() => startForm('create')}><Plus size={17}/>{config.create}</button>}
+    <div className={agreementRegistry || certificateRegister || performance || attendance || credentials ? "module-intro employee-intro agreement-intro" : "module-intro"}><div>{agreementRegistry && <h1>{governmentOnly ? 'Government Projects Agreements' : 'Agreements'}</h1>}{experience && <h1>Experience &amp; Relieving Letters</h1>}{credentials && <h1>Team Leader (TL) &amp; ASM Dashboard Credentials</h1>}{attendance && <h1 className="attendance-heading"><CalendarCheck size={21}/> Daily Attendance</h1>}{performance && <h1>Performance Tracking &amp; Targets</h1>}{payslips && <h1>Payroll &amp; Monthly Payslips</h1>}{projects && <h1 className="project-heading">Company Projects &amp; Campaigns</h1>}<p>{governmentOnly ? 'Executive agreements with fixed 35% net profit share and no probation.' : performance ? 'Monitor monthly target achievement against the 80% threshold by employee, project, and reporting manager.' : config.description}</p></div><div className="actions">
+      {governmentOnly && <span className="status">{data.items.length}{data.next ? ' +' : ''} saved</span>}
+      {governmentOnly && <a className="button" href="#government?records=1">Project records &amp; milestones</a>}
+      {agreementRegistry && staff.role === 'admin' && <a className="button" href="#templates?doc=agreement"><FilePenLine size={17}/> Edit template wording</a>}
+      {!projects && !experience && Boolean(data.items.length) && <button className="button" disabled={busy} onClick={() => void exportAll()}><Download size={17}/> Export all (CSV)</button>}
+      {!governmentOnly && !certificateRegister && !performance && !attendance && !credentials && canCreateModule(module, staff.role) && <button className="button primary" disabled={busy} onClick={() => startForm('create')}><Plus size={17}/>{config.create}</button>}
     </div></div>
     {module === 'payslips' && <PayrollRun user={user} admin={staff.role === 'admin'} refresh={data}/>}
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="module-notice" role="status">{notice}</p>}
-    {form && <ModuleForm key={form + (selected?.id ?? '')} module={module} existing={form === 'edit' ? selected ?? undefined : undefined}
-      options={options} busy={busy} onSave={save} onCancel={() => setForm(null)}/>}
+    {(form || showExperienceForm || (governmentOnly && canCreateModule(module, staff.role))) && (projects ? <ProjectForm key={form + (selected?.id ?? '')}
+      existing={(form === 'edit' ? selected : null) as ModuleRecord<'projects'> | null}
+      codes={options.projects.map(project => project.code)} busy={busy || loading} onSave={save}
+      onCancel={() => { setForm(null); setSelected(null); }}/> : <ModuleForm attendanceClock={attendance ? attendanceClock : undefined} directAttendanceEdit={directAttendanceEdit} loadBenchmark={performance ? loadBenchmark : undefined} governmentOnly={governmentOnly} key={form + (selected?.id ?? '')} module={module} existing={form === 'edit' ? selected ?? undefined : undefined}
+      createDesignation={module === 'agreements' ? input => api<DesignationTemplate>(user, path + '/designation-templates', input) : undefined}
+      loadEmployee={module === 'agreements' ? id => api<AgreementEmployee>(user, path + '/options/' + encodeURIComponent(id)) : undefined}
+      options={options} busy={busy} onSave={save} onCancel={() => setForm(null)}/>)}
 
     {selected && !form && (isDocumentModule(module)
-      ? <ModuleDocument key={selected.id + (selected.voidedAt ?? '')} user={user} staff={staff} record={selected} busy={busy} error={error} onUpdate={update} onRevision={revise}
-          onEdit={isDocumentModule(module) && canCreateModule(module, staff.role) ? () => startForm('edit', selected) : undefined} onClose={() => setSelected(null)}/>
-      : <section className="panel">
+      ? <ModuleDocument key={selected.id + (selected.voidedAt ?? '')} user={user} staff={staff} record={selected} demo={viewingSample} busy={busy} error={error}
+          onUpdate={viewingSample ? undefined : update} onRevision={viewingSample ? undefined : revise}
+          onEdit={(!viewingSample && (agreementRegistry ? canEditAgreement(selected) : canCreateModule(module, staff.role))) ? () => startForm('edit', selected) : undefined} onClose={closeDocument}/>
+      : <section className={credentials ? 'panel credentials-detail' : 'panel'}>
         <header className="panel-title"><div><h2>{selected.title}</h2><p>{moduleStateLabels[selected.state]}</p></div>
           <button className="icon-button" aria-label="Close record" onClick={() => setSelected(null)}><X size={18}/></button>
         </header>
@@ -214,7 +355,7 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
         {module === 'government' && <Milestones key={selected.id + ':' + milestoneRefresh} items={selected.milestones ?? []} busy={busy}
           onSave={staff.role === 'admin' ? saveMilestone : undefined}/>}
         {module === 'credentials' && selected.territory && <p className="detail-alert">Assigned territory <strong>{selected.territory}</strong></p>}
-        {selected.correction && <p className="detail-alert">Requested attendance: <strong>{selected.correction.input.attendance}</strong> · {selected.correction.input.notes}</p>}
+        {selected.correction && <p className="detail-alert">Requested attendance: <strong>{selected.correction.input.attendance}{selected.correction.input.checkIn ? ' at ' + selected.correction.input.checkIn : ''}{selected.correction.input.checkOut ? ' → ' + (selected.correction.input.checkOutDate ? selected.correction.input.checkOutDate + ' ' : '') + selected.correction.input.checkOut : ''}{selected.correction.input.unpaidBreakMinutes ? ' · ' + selected.correction.input.unpaidBreakMinutes + ' min unpaid break' : ''}</strong> · {selected.correction.input.notes}</p>}
         {(['projects', 'government'].includes(module) && staff.role === 'admin') && <form onSubmit={assign} className="record-actions">
           <button type="button" className="button" disabled={busy} onClick={() => startForm('edit', selected)}>Edit project</button>
           <label>Assign employee<select name="employeeId" required defaultValue=""><option value="">Choose employee</option>{options.employees.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}</select></label>
@@ -223,7 +364,7 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
         {module === 'credentials' && staff.role === 'admin' && <form className="record-actions" onSubmit={event => {
           event.preventDefault(); update('reassign', String(new FormData(event.currentTarget).get('projectId')));
         }}>
-          <button className="button" type="button" disabled={busy} onClick={() => update(selected.state === 'active' ? 'deactivate' : 'restore')}>
+          <button className={selected.state === 'active' ? 'button credentials-deactivate' : 'button'} type="button" disabled={busy} onClick={() => update(selected.state === 'active' ? 'deactivate' : 'restore')}>
             {selected.state === 'active' ? 'Deactivate portal access' : 'Restore portal access'}
           </button>
           <label>Assigned project<select required name="projectId" key={selected.projectId} defaultValue={selected.projectId}>
@@ -232,20 +373,44 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
           <button className="button primary" disabled={busy || !options.projects.length}>Save assignment</button>
         </form>}
         {['attendance', 'performance', 'reports'].includes(module) && <div className="record-actions">
-          {module === 'attendance' && selected.state !== 'correction' && canCreateModule(module, staff.role) &&
+          {module === 'attendance' && !selected.attendanceClockOpen && selected.state !== 'correction' && canCreateModule(module, staff.role) &&
             <button className="button" disabled={busy} onClick={() => startForm('edit', selected)}>Request correction</button>}
-          {staff.role === 'admin' && ['submitted', 'correction'].includes(selected.state) &&
+          {staff.role === 'admin' && !selected.localReference && !selected.attendanceClockOpen && ['submitted', 'correction'].includes(selected.state) &&
             <button className="button primary" disabled={busy} onClick={() => update('accept')}>{selected.state === 'correction' ? 'Approve correction' : 'Approve record'}</button>}
           {staff.role === 'admin' && selected.state === 'correction' &&
             <button className="button" disabled={busy} onClick={() => update('reject-correction')}>Reject correction</button>}
         </div>}
       </section>)}
 
-    <section className="panel">
-      <header className="panel-title"><h2>{config.title} register</h2><label className="search"><Search size={17}/><input
-        value={search} onChange={event => setSearch(event.target.value)} aria-label={'Search ' + config.title.toLowerCase()} placeholder="Search name, code or title"/></label></header>
+    {projects ? (loading ? <SkeletonTable columns={3}/> : <section aria-label="Project cards">
+      <ProjectCards records={filtered as ModuleRecord<'projects'>[]} employees={options.employees}
+        onOpen={openRecord} onEdit={canCreateModule(module, staff.role) ? record => startForm('edit', record) : undefined}
+        onArchive={staff.role === 'admin' ? archiveProject : undefined} busy={busy}/>
+      {!filtered.length && <Empty icon={FileText} title="No projects yet" hint="Projects appear here once they are added."/>}
+      {data.next && <button className="button more" disabled={busy} onClick={() => void loadMore()}>Load more</button>}
+    </section>) : <section className={agreementRegistry ? 'panel agreement-registry' : attendance ? 'panel experience-registry attendance-log' : credentials ? 'panel experience-registry credentials-log' : certificateRegister || performance || credentials ? 'panel experience-registry' : 'panel'} ref={registry} tabIndex={agreementRegistry ? -1 : undefined}
+      aria-labelledby="module-register-heading">
+      <header className="panel-title"><div>
+        <h2 id="module-register-heading">{agreementRegistry ? (governmentOnly ? 'Government Projects Agreements Registry' : 'Saved Agreements Registry') : experience ? 'Issued Experience Certificates' : payslips ? 'Issued Payslips Ledger' : credentials ? 'Provisioned TL & ASM Accounts' : performance ? 'Performance Benchmarks' : attendance ? 'Attendance Log (' + filtered.length + (data.next ? '+' : '') + ')' : config.title + ' register'}</h2>
+        {agreementRegistry && <p>{governmentOnly ? 'Drafts and issued government agreements' : 'Drafts and issued agreements'}</p>}
+      </div><div className={agreementRegistry ? "agreement-filters" : credentials ? "credentials-filters" : "actions"}>
+        {attendance ? <label className="attendance-filter">Filter date<input type="date" value={activeFilters.get('from') ?? ''}
+          onChange={event => {
+            const date = event.target.value;
+            setFilters(date ? new URLSearchParams({ from: date, to: date }).toString() : '');
+          }}/></label> : <label className="search"><Search size={17}/><input value={search} onChange={event => setSearch(event.target.value)}
+          aria-label={'Search ' + config.title.toLowerCase()} placeholder={agreementRegistry ? 'Search name, ID or address' : credentials ? 'Search name or email' : 'Search name, code or title'}/></label>}
+        {credentials && <select aria-label="Filter accounts by status" value={accountStatus}
+          onChange={event => setAccountStatus(event.target.value)}>
+          <option value="active">Active</option><option value="inactive">Inactive</option><option value="">All statuses</option>
+        </select>}
+        {agreementRegistry && !governmentOnly && <select aria-label="Filter agreements by role" value={activeFilters.get('position') ?? ''} disabled={busy}
+          onChange={event => setFilters(event.target.value ? 'position=' + encodeURIComponent(event.target.value) : '')}>
+          <option value="">All Roles</option>{agreementRoles.map(role => <option key={role}>{role}</option>)}
+        </select>}
+      </div></header>
       {queue && <div className="record-actions"><span>Showing records awaiting action</span><a className="text-link" href={'#' + module}>View all records</a></div>}
-      {filterable && <form key={filters} className="record-actions" onSubmit={event => {
+      {filterable && !attendance && <form key={filters} className="record-actions" onSubmit={event => {
         event.preventDefault();
         const params = new URLSearchParams();
         for (const [key, value] of new FormData(event.currentTarget)) if (value) params.set(key, String(value));
@@ -259,8 +424,103 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
         <button className="button" disabled={loading}>Apply filters</button>
         {filters && <button type="button" className="button" onClick={() => setFilters('')}>Clear filters</button>}
       </form>}
-      {loading ? <SkeletonTable columns={config.columns.length + 3}/> : <>
-        {filtered.length > 0 && <div className="table-wrap stack"><table>
+      {loading ? <SkeletonTable columns={agreementRegistry ? 6 : certificateRegister ? (payslips ? 6 : 5) : config.columns.length + 3}/> : <>
+        {agreementRegistry && filtered.length > 0 && <div className="table-wrap stack"><table>
+          <thead><tr>{['Employee & address', 'Project & role', 'Salary & share', 'Dates', 'Status', 'Actions'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{filtered.map(item => {
+            const record = item as ModuleRecord<'agreements'>;
+            const demo = Boolean(record.localReference);
+            return <AgreementRegistryRow key={record.id} record={record} demo={demo} busy={busy}
+              onView={() => openRecord(record)} onDownload={() => downloadDocument(record, demo)}
+              onEdit={canEditAgreement(record) ? () => startForm('edit', record) : undefined}/>;
+          })}</tbody>
+        </table></div>}
+        {certificateRegister && filtered.length > 0 && <div className="table-wrap stack"><table className="experience-register payroll-document-register">
+          <thead><tr>{['Employee', experience ? 'Tenure' : 'Pay period', ...(payslips ? ['Model'] : []), experience ? 'Issued' : 'Net pay', 'Status', 'Actions'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{filtered.map(item => {
+            const record = item as ModuleRecord<'experience'> | ModuleRecord<'payslips'>;
+            const dateLabel = (date?: string) => date ? new Date(date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '—';
+            return <tr key={record.id}>
+              <td data-label="Employee"><strong>{record.title}</strong><small>{[record.employee?.code, record.employee?.title].filter(Boolean).join(' · ')}</small></td>
+              {record.module === 'experience' ? <>
+                <td data-label="Tenure">{dateLabel(record.employee?.joiningDate)} → {dateLabel(record.input.endDate)}</td>
+                <td data-label="Issued"><span>{dateLabel(record.localReference ? record.input.date : record.issuedAt)}</span><span className={`experience-inline-status status ${record.state}`}>{record.localReference ? 'Sample' : record.state === 'issued' ? documentStatus(record) : moduleStateLabels[record.state]}</span></td>
+              </> : <>
+                <td data-label="Pay period">{new Date(record.input.period + '-01T00:00:00Z').toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' })}</td>
+                <td data-label="Model">{record.employee?.compensation.model === 'target' ? `Target-Based (${record.input.achieved / 100}%)` : 'On-Roll'}</td>
+                <td data-label="Net pay">{record.payroll ? '₹' + formatMoney(record.payroll.net) : '—'}</td>
+              </>}
+              <td data-label="Status" className={experience ? "experience-desktop-status" : undefined}><span className={`status ${record.state}`}>{record.localReference ? 'Sample' : record.state === 'issued' ? documentStatus(record) : moduleStateLabels[record.state]}</span></td>
+              <td data-label="Actions"><div className="experience-row-actions">
+                <button className="button" onClick={() => openRecord(record)}>View</button>
+                <button className="button experience-download" aria-label={'Download letter for ' + record.title} disabled={busy} onClick={() => downloadDocument(record, record.localReference)}><Download size={16}/></button>
+              </div></td>
+            </tr>;
+          })}</tbody>
+        </table></div>}
+        {performance && filtered.length > 0 && <div className="table-wrap stack"><table className="experience-register performance-register">
+          <thead><tr>{['Period', 'Employee', 'Project & manager', 'Achievement', 'Actions'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{filtered.map(item => {
+            const record = item as ModuleRecord<'performance'>;
+            const ratio = performanceAchievement(record.input.target, record.input.completed);
+            const employee = options.employees.find(item => item.id === record.input.employeeId);
+            return <tr key={record.id}>
+              <td data-label="Period">{record.input.period}{record.localReference && <small>Sample</small>}</td>
+              <td data-label="Employee"><strong>{record.title}</strong><small>{record.employee?.code ?? employee?.label.split(' · ').at(-1)}</small></td>
+              <td data-label="Project & manager">{record.projectTitle ?? record.employee?.project}<small>{(record.employee?.manager ?? employee?.manager) && `Mgr: ${record.employee?.manager ?? employee?.manager}`}</small></td>
+              <td data-label="Achievement"><strong>{performancePercentage(ratio)}</strong> ({record.input.completed}/{record.input.target})<small>{performanceThreshold(ratio)}</small></td>
+              <td data-label="Actions"><div className="performance-actions">
+                <button className="button" onClick={() => openRecord(record)}>View</button>
+                {canCreateModule(module, staff.role) && <button className="icon-button" title="Edit performance entry" aria-label={'Edit performance for ' + record.title} onClick={() => startForm('edit', record)} disabled={busy}><Pencil size={15}/></button>}
+                {canCreateModule(module, staff.role) && <button type="button" className="icon-button performance-remove" title="Remove performance entry"
+                  aria-label={'Remove performance for ' + record.title} onClick={() => removePerformance(record)} disabled={busy}><Trash2 size={15}/></button>}
+              </div></td>
+            </tr>;
+          })}</tbody>
+        </table></div>}
+        {attendance && filtered.length > 0 && <div className="table-wrap stack"><table className="experience-register attendance-register">
+          <thead><tr>{['Date', 'Employee', 'Project & Manager', 'Hours Worked', 'Status', 'Actions'].map(label =>
+            <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{filtered.map(item => {
+            const record = item as ModuleRecord<'attendance'>;
+            const employee = options.employees.find(choice => choice.id === record.input.employeeId);
+            const date = formatAttendanceDate(record.input.date);
+            const hours = formatWorkedHours(record.input);
+            return <tr key={record.id} data-record-id={record.id}>
+              <td className="attendance-cell-date" data-label="Date">{date}{record.input.checkIn && <small>{record.input.checkIn}{record.input.checkOut && ' → ' + record.input.checkOut}</small>}
+                {record.input.checkOutDate && record.input.checkOutDate !== record.input.date && <small>Out {formatAttendanceDate(record.input.checkOutDate)}</small>}</td>
+              <td className="attendance-cell-employee" data-label="Employee"><strong>{record.title}</strong><small>{record.attendanceEmployee?.code ?? employee?.label.split(' · ').at(-1)}</small></td>
+              <td className="attendance-cell-project" data-label="Project & Manager">{record.projectTitle ?? '—'}
+                {(record.attendanceEmployee?.manager || employee?.manager) && <small>Mgr: {record.attendanceEmployee?.manager || employee?.manager}</small>}</td>
+              <td className={'attendance-cell-hours' + (hours === '—' ? ' attendance-hours-unset' : '')} data-label="Hours Worked"><div>{hours}
+                {Boolean(record.input.unpaidBreakMinutes) && <small>{record.input.unpaidBreakMinutes} min unpaid break</small>}</div></td>
+              <td className="attendance-cell-status" data-label="Status"><strong>{record.input.attendance}</strong><small>{record.attendanceClockOpen ? 'Checked in' : moduleStateLabels[record.state]}</small></td>
+              <td className="attendance-cell-actions" data-label="Actions"><div className="performance-actions attendance-actions">
+                <button className="button" onClick={() => openRecord(record)}>View</button>
+                {canCreateModule(module, staff.role) && !record.attendanceClockOpen && ['submitted', 'accepted'].includes(record.state) &&
+                  <button className="icon-button" aria-label={'Edit attendance for ' + record.title} title="Edit attendance"
+                    disabled={busy} onClick={() => startForm('edit', record)}><Pencil size={15}/></button>}
+                {staff.role === 'admin' && record.state === 'submitted' && <button className="icon-button performance-remove"
+                  aria-label={'Remove attendance for ' + record.title} title="Remove attendance" disabled={busy}
+                  onClick={() => removeAttendance(record)}><Trash2 size={16}/></button>}
+              </div></td>
+            </tr>;
+          })}</tbody>
+        </table></div>}
+        {credentials && filtered.length > 0 && <div className="table-wrap stack"><table className="experience-register credentials-register">
+          <thead><tr>{['Leader Name', 'Role & Project', 'Login Email', 'Status', 'Actions'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{filtered.map(item => {
+            const record = item as ModuleRecord<'credentials'>;
+            return <tr key={record.id}>
+              <td data-label="Leader Name"><strong>{record.title}</strong></td>
+              <td data-label="Role & Project"><strong>{record.input.position}</strong><small>{record.projectTitle}</small></td>
+              <td data-label="Login Email">{record.input.email}</td>
+              <td data-label="Status">{statusBadge(record.state)}</td>
+              <td data-label="Actions"><button className="button credentials-manage" onClick={() => openRecord(record)}>Manage</button></td>
+            </tr>;
+          })}</tbody>
+        </table></div>}
+        {!agreementRegistry && !certificateRegister && !performance && !attendance && !credentials && filtered.length > 0 && <div className="table-wrap stack"><table>
           <thead><tr><th scope="col">Record</th>{config.columns.map(column => <th scope="col" key={column.key}>{column.label}</th>)}<th scope="col">Status</th><th scope="col">Action</th></tr></thead>
           <tbody>{filtered.map(record => <tr key={record.id} data-record-id={record.id}>
             <td data-label="Record"><strong>{record.title}</strong></td>
@@ -271,53 +531,12 @@ export function ModuleRegister({ module, user, staff, queue }: { module: ModuleK
         </table></div>}
         {!filtered.length && (search.trim()
           ? <Empty icon={Search} title={`No records match “${search.trim()}”`} hint="Check the spelling, or search by name or code."><button className="button" onClick={() => setSearch('')}>Clear search</button></Empty>
-          : filters ? <Empty icon={Search} title="No records for these filters" hint="Try a wider date range or another project."><button className="button" onClick={() => setFilters('')}>Clear filters</button></Empty>
+          : filters && !governmentOnly ? <Empty icon={Search} title="No records for these filters" hint={agreementRegistry ? 'Choose another role or show all roles.' : attendance ? 'Choose another date or clear the filter.' : 'Try a wider date range or another project.'}><button className="button" onClick={() => setFilters('')}>Clear filters</button></Empty>
             : queue ? <Empty icon={CircleCheck} title="Nothing is waiting here" hint="Everything in this queue has been dealt with."/>
-              : <Empty icon={FileText} title={`No ${config.title.toLowerCase()} yet`} hint={canCreateModule(module, staff.role) ? `Use “${config.create}” to add the first record.` : 'Records will appear here once they are added.'}/>)}
+              : <Empty icon={FileText} title={credentials ? (accountStatus ? 'No ' + accountStatus + ' accounts' : 'No accounts yet') : `No ${config.title.toLowerCase()} yet`} hint={showExperienceForm ? (credentials ? 'Use the form above to provision an account.' : attendance ? 'Use the form above to log attendance.' : 'Use the form above to prepare a document.') : canCreateModule(module, staff.role) ? `Use “${config.create}” to add the first record.` : 'Records will appear here once they are added.'}/>)}
         {searched?.more && <p className="empty">Showing the first matches. Type more to narrow them.</p>}
         {data.next && <button className="button more" disabled={busy} onClick={() => void loadMore()}>Load more</button>}
       </>}
-    </section>
+    </section>}
   </>;
-}
-
-export function ModuleDocument({ user, staff, record, error = '', busy = false, onUpdate, onRevision, onEdit, onClose }: {
-  user: User; staff: Staff; record: ModuleRecord; error?: string; busy?: boolean;
-  onUpdate?: (action: OfferAction) => void; onRevision?: (action: RevisionAction, reason: string) => void;
-  onEdit?: () => void; onClose: () => void;
-}) {
-  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
-  const [pdf, setPdf] = useState<string | null>(null);
-  const [pdfError, setPdfError] = useState('');
-  const role = record.module === 'payslips' && staff.role === 'payroll' ? 'hr' : staff.role;
-  useEffect(() => { if (dialog && !dialog.open) dialog.showModal(); }, [dialog]);
-  useEffect(() => {
-    setPdf(null); setPdfError('');
-    let active = true;
-    let url: string | undefined;
-    void pdfBlob(user, staff, { kind: 'module', record }).then(blob => {
-      if (active) { url = URL.createObjectURL(blob); setPdf(url); }
-    }).catch(failure => { if (active) setPdfError(failure.message); });
-    return () => { active = false; if (url) URL.revokeObjectURL(url); };
-  }, [user, staff, record]);
-  const actions = [
-    ['submit', 'Submit for approval'],
-    ['approve', 'Approve document'],
-    ['issue', record.state === 'issuing' ? 'Retry issuance' : 'Issue document'],
-  ] as const;
-  return <dialog className="viewer" ref={setDialog} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header className="panel-title"><div><h2>{moduleCatalog[record.module].title} · {record.title}</h2><p>{record.state === 'issued' ? documentStatus(record) : moduleStateLabels[record.state]} · Version {record.version ?? 1}</p></div>
-      <button className="icon-button" aria-label="Close document" onClick={onClose}><X size={19}/></button>
-    </header>
-    {(error || pdfError) && <p className="error" role="alert">{error || pdfError}</p>}
-    {pdf ? <iframe title={record.state === 'issued' ? 'Issued PDF' : 'Draft PDF preview'} src={pdf}/> : !pdfError && <p className="empty" role="status">Preparing PDF preview…</p>}
-    {(record.voidReason || record.revisionReason) && <p className="detail-alert">{record.voidReason ? 'Void reason' : 'Revision reason'} · {record.voidReason ?? record.revisionReason}</p>}
-    {['issued', 'draft', 'review'].includes(record.state) && staff.role === 'admin' && onRevision && <DocumentRevision record={record} busy={busy} onSubmit={onRevision}/>}
-    <footer className="viewer-footer">
-      {record.state === 'draft' && onEdit && <button type="button" className="button" disabled={busy} onClick={onEdit}>Edit draft</button>}
-      {pdf && <a className="button" download={`AH-${record.module}-${record.id.slice(0, 12)}.pdf`} href={pdf}>Download PDF</a>}
-      {record.state !== 'issued' && onUpdate && actions.filter(([name]) => nextOfferState(record.state as OfferState, name, role))
-        .map(([name, label]) => <button key={name} className="button primary" disabled={busy || !pdf} onClick={() => onUpdate(name)}>{label}</button>)}
-    </footer>
-  </dialog>;
 }

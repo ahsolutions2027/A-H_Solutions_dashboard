@@ -27,15 +27,9 @@ for (const [email, displayName, role] of accounts) {
   const { localId } = await response.json();
   sql.push(insert('portalStaff', localId, { uid: localId, displayName, role, projectIds: [], active: true }));
 }
-sql.push(insert('portalEmployees', 'DEMO-001', {
-  id: 'DEMO-001', code: 'DEMO-001', name: 'Amina Dar', title: 'Operations Associate',
-  department: 'Merchant Operations', location: 'Srinagar', manager: 'Demo Manager',
-  project: 'Merchant onboarding pilot', joiningDate: '2026-12-10', status: 'Active',
-  compensation: { model: 'fixed', base: 2400000, housing: 600000, allowances: 100000 },
-}));
 const file = new URL('../.wrangler/seed-local.sql', import.meta.url).pathname;
 writeFileSync(file, sql.join('\n'));
 try {
   execFileSync('node_modules/.bin/wrangler', ['d1', 'execute', 'ah-dashboard-local', '--local', '--env', 'local', '--file', file], { stdio: 'inherit' });
 } finally { rmSync(file, { force: true }); }
-console.info('Local accounts and sample employee are ready.');
+console.info('Local accounts are ready.');
